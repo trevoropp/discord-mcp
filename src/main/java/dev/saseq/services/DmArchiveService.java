@@ -1,0 +1,465 @@
+package dev.saseq.services;
+
+import net.dv8tion.jda.api.JDA;
+import net.dv8tion.jda.api.entities.Guild;
+import net.dv8tion.jda.api.entities.Member;
+import net.dv8tion.jda.api.entities.Message;
+import net.dv8tion.jda.api.entities.User;
+import net.dv8tion.jda.api.entities.channel.ChannelType;
+import net.dv8tion.jda.api.entities.channel.concrete.PrivateChannel;
+import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
+import net.dv8tion.jda.api.events.message.MessageUpdateEvent;
+import net.dv8tion.jda.api.hooks.ListenerAdapter;
+import org.springframework.ai.tool.annotation.Tool;
+import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * A permanent, searchable record of every DM the bot receives and sends, kept by the bot itself.
+ *
+ * The inbox is a short work queue (what still needs an agent) and an agent's own memory is
+ * private to that agent. This archive is the shared record: any agent connected to the bot can
+ * search every DM conversation by person, words and date with {@code search_dms}, so nothing
+ * depends on one agent remembering it. Both directions are stored, with no cap, in
+ * {@code DM_ARCHIVE_FILE} (default: next to the DM inbox). Recording starts when this service is
+ * first deployed; {@code backfill_dm_archive} pulls older conversations in from Discord.
+ */
+@Service
+public class DmArchiveService extends ListenerAdapter {
+
+    private static final String HEADER = "# discord-mcp dm archive v1";
+
+    /** One DM. userId is always the human side of the conversation, whoever sent the message. */
+    private record Rec(String messageId, String userId, String username, String displayName, boolean fromBot,
+                       OffsetDateTime at, String content, List<String> attachments, boolean edited) {}
+
+    private final JDA jda;
+    private final CompactFormatter compact;
+    private final Path file;
+    /** Keyed by message ID, which Discord assigns in time order, so iteration is chronological. */
+    private final ConcurrentSkipListMap<Long, Rec> records = new ConcurrentSkipListMap<>();
+    private final Object fileLock = new Object();
+
+    public DmArchiveService(JDA jda,
+                            CompactFormatter compact,
+                            DmInboxService inbox,
+                            @Value("${DM_ARCHIVE_FILE:}") String archiveFilePath,
+                            @Value("${INBOX_FILE:}") String inboxFilePath) {
+        this.jda = jda;
+        this.compact = compact;
+        if (archiveFilePath != null && !archiveFilePath.isBlank()) {
+            this.file = Path.of(archiveFilePath.trim());
+        } else if (inboxFilePath != null && !inboxFilePath.isBlank()) {
+            this.file = Path.of(inboxFilePath.trim()).resolveSibling("dm-archive.txt");
+        } else {
+            this.file = null;
+        }
+        boolean existed = file != null && Files.exists(file);
+        int lines = load();
+        if (!existed) {
+            // First run: start the archive with the incoming DMs the inbox still holds.
+            for (String[] e : inbox.inboxExport()) {
+                try {
+                    Rec rec = new Rec(e[0], e[1], e[2], e[3], false, OffsetDateTime.parse(e[4]), e[5],
+                            e[6].isEmpty() ? List.of() : Arrays.asList(e[6].split("\n")), false);
+                    records.put(Long.parseUnsignedLong(rec.messageId()), rec);
+                } catch (Exception ex) {
+                    // a malformed inbox entry is not worth failing startup over
+                }
+            }
+            rewrite();
+        } else if (lines > records.size() * 2 + 100) {
+            rewrite(); // edits and backfills append duplicates; fold them away now and then
+        }
+        jda.addEventListener(this);
+        System.out.println("DM archive: " + records.size() + " DM(s) on record"
+                + (file == null ? " (memory only: set INBOX_FILE or DM_ARCHIVE_FILE to keep them)" : " in " + file));
+    }
+
+    @Override
+    public void onMessageReceived(MessageReceivedEvent event) {
+        if (event.getChannelType() == ChannelType.PRIVATE) {
+            record(event.getMessage(), false);
+        }
+    }
+
+    @Override
+    public void onMessageUpdate(MessageUpdateEvent event) {
+        if (event.getChannelType() == ChannelType.PRIVATE) {
+            record(event.getMessage(), true);
+        }
+    }
+
+    private void record(Message message, boolean edited) {
+        try {
+            User author = message.getAuthor();
+            boolean fromBot = author.getIdLong() == jda.getSelfUser().getIdLong();
+            if (author.isBot() && !fromBot) {
+                return;
+            }
+            if (!fromBot) {
+                store(message, author, false, edited, true);
+                return;
+            }
+            PrivateChannel pc = message.getChannel().asPrivateChannel();
+            User recipient = pc.getUser();
+            if (recipient != null) {
+                store(message, recipient, true, edited, true);
+            } else {
+                pc.retrieveUser().queue(user -> store(message, user, true, edited, true),
+                        err -> System.err.println("DM archive: could not resolve the recipient of " + message.getId() + ": " + err.getMessage()));
+            }
+        } catch (Exception ex) {
+            System.err.println("DM archive: failed to record " + message.getId() + ": " + ex.getMessage());
+        }
+    }
+
+    /** Returns true when the message was not on record before. */
+    private boolean store(Message message, User person, boolean fromBot, boolean edited, boolean overwrite) {
+        long key = message.getIdLong();
+        if (!overwrite && records.containsKey(key)) {
+            return false;
+        }
+        Rec rec = new Rec(message.getId(), person.getId(), person.getName(),
+                person.getGlobalName() != null ? person.getGlobalName() : person.getName(),
+                fromBot, message.getTimeCreated(), message.getContentDisplay(),
+                message.getAttachments().stream().map(Message.Attachment::getFileName).toList(),
+                edited || message.isEdited());
+        boolean isNew = records.put(key, rec) == null;
+        append(rec);
+        return isNew;
+    }
+
+    // ---- tools ----
+
+    @Tool(name = "search_dms", description = "Search the bot's permanent record of every DM it has received and sent, across all people. This is the shared memory of DM conversations: use it instead of relying on what you remember, and to answer questions like 'what did we tell Nathaniel about his schedule' or 'who mentioned calling out this week'. All filters are optional and combine: query (words that must all appear in the message, any order, case-insensitive), userId (one person's conversation), name (part of their name or username), since/until (ISO date or date-time), direction (in = from the person, out = from the bot). Returns the most recent matches, oldest first, one line each with local time, who said it and the text, then the user IDs of the people shown. For one person's full recent thread read_private_messages is also fine; this tool is for finding things.")
+    public String searchDms(@ToolParam(description = "Words that must all appear in the message text", required = false) String query,
+                            @ToolParam(description = "Only the conversation with this user ID", required = false) String userId,
+                            @ToolParam(description = "Only people whose name or username contains this", required = false) String name,
+                            @ToolParam(description = "Only DMs at or after this time, e.g. 2026-12-01 or 2026-12-01T08:00:00-10:00", required = false) String since,
+                            @ToolParam(description = "Only DMs before this time, same format", required = false) String until,
+                            @ToolParam(description = "in = sent by the person, out = sent by the bot; omit for both", required = false) String direction,
+                            @ToolParam(description = "Max results, 1-100 (default 30)", required = false) String limit,
+                            @ToolParam(description = "true = add message IDs and do not shorten long messages", required = false) String verbose) {
+        List<String> terms = new ArrayList<>();
+        if (query != null && !query.isBlank()) {
+            for (String t : query.toLowerCase().trim().split("\\s+")) {
+                terms.add(t);
+            }
+        }
+        String who = userId == null || userId.isBlank() ? null : userId.trim();
+        String nameLike = name == null || name.isBlank() ? null : name.trim().toLowerCase();
+        OffsetDateTime from = parseTime(since, "since");
+        OffsetDateTime to = parseTime(until, "until");
+        Boolean wantBot = null;
+        if (direction != null && !direction.isBlank()) {
+            String d = direction.trim().toLowerCase();
+            if (!d.equals("in") && !d.equals("out")) {
+                throw new IllegalArgumentException("direction must be in or out");
+            }
+            wantBot = d.equals("out");
+        }
+        int max = 30;
+        if (limit != null && !limit.isBlank()) {
+            try {
+                max = Math.max(1, Math.min(100, Integer.parseInt(limit.trim())));
+            } catch (NumberFormatException ex) {
+                throw new IllegalArgumentException("limit must be a number");
+            }
+        }
+        boolean full = "true".equalsIgnoreCase(verbose);
+
+        // Newest first so the limit keeps the most recent matches.
+        List<Rec> hits = new ArrayList<>();
+        int matched = 0;
+        for (Rec r : records.descendingMap().values()) {
+            if (who != null && !who.equals(r.userId())) {
+                continue;
+            }
+            if (wantBot != null && wantBot != r.fromBot()) {
+                continue;
+            }
+            if (from != null && r.at().isBefore(from)) {
+                continue;
+            }
+            if (to != null && !r.at().isBefore(to)) {
+                continue;
+            }
+            if (nameLike != null && !r.username().toLowerCase().contains(nameLike)
+                    && !r.displayName().toLowerCase().contains(nameLike) && !nicknames(r.userId()).contains(nameLike)) {
+                continue;
+            }
+            if (!terms.isEmpty()) {
+                String text = r.content().toLowerCase();
+                boolean all = true;
+                for (String t : terms) {
+                    if (!text.contains(t)) {
+                        all = false;
+                        break;
+                    }
+                }
+                if (!all) {
+                    continue;
+                }
+            }
+            matched++;
+            if (hits.size() < max) {
+                hits.add(r);
+            }
+        }
+        String scope = records.isEmpty() ? "The archive is empty."
+                : "Archive: " + records.size() + " DM(s) since " + compact.time(records.firstEntry().getValue().at()) + ".";
+        if (hits.isEmpty()) {
+            return "No DMs match. " + scope + " Older conversations can be added with backfill_dm_archive.";
+        }
+        String bot = jda.getSelfUser().getName();
+        Map<String, String> people = new LinkedHashMap<>();
+        StringBuilder out = new StringBuilder();
+        for (int i = hits.size() - 1; i >= 0; i--) {
+            Rec r = hits.get(i);
+            people.putIfAbsent(r.userId(), r.displayName());
+            String text = r.content().isBlank() ? (r.attachments().isEmpty() ? "(no text)" : "(attachment)") : r.content();
+            if (!full && text.length() > 300) {
+                text = text.substring(0, 300) + "...";
+            }
+            out.append("- ").append(compact.time(r.at())).append("  ")
+               .append(r.fromBot() ? bot + " to " + r.displayName() : r.displayName())
+               .append(": ").append(text.replace("\n", "\n    "));
+            if (r.edited()) {
+                out.append(" (edited)");
+            }
+            for (String a : r.attachments()) {
+                out.append(" [file: ").append(a).append("]");
+            }
+            if (full) {
+                out.append(" (message ").append(r.messageId()).append(")");
+            }
+            out.append("\n");
+        }
+        out.append("People: ");
+        boolean first = true;
+        for (Map.Entry<String, String> p : people.entrySet()) {
+            out.append(first ? "" : "; ").append(p.getValue()).append(" = ").append(p.getKey());
+            first = false;
+        }
+        out.append("\n(").append(hits.size()).append(" shown of ").append(matched).append(" match(es), times ")
+           .append(compact.zone().getId()).append(". ").append(scope).append(")");
+        return out.toString();
+    }
+
+    /** The person's nicknames across servers, lower-cased and joined, so a name filter also finds "Madi Zubatch". */
+    private String nicknames(String userId) {
+        StringBuilder sb = new StringBuilder();
+        for (Guild guild : jda.getGuilds()) {
+            Member m = guild.getMemberById(userId);
+            if (m != null && m.getNickname() != null) {
+                sb.append(m.getNickname().toLowerCase()).append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
+    @Tool(name = "backfill_dm_archive", description = "Copy older DM conversations from Discord into the bot's archive so search_dms can find them. The archive records every DM from the day it was switched on; this fills in what came before. Give userIds (comma-separated, up to 25) to backfill those people, or guildId with page to work through a server's members 25 at a time (page 1, 2, ... until it says there are no more). Safe to repeat: DMs already on record are skipped. Sends nothing to anyone.")
+    public String backfillDmArchive(@ToolParam(description = "Comma-separated user IDs to backfill (up to 25)", required = false) String userIds,
+                                    @ToolParam(description = "Backfill this server's members instead, 25 per page", required = false) String guildId,
+                                    @ToolParam(description = "Which page of the server's members, starting at 1 (default 1)", required = false) String page,
+                                    @ToolParam(description = "Max messages to read per person, 1-2000 (default 500)", required = false) String maxPerPerson) {
+        int perPerson = 500;
+        if (maxPerPerson != null && !maxPerPerson.isBlank()) {
+            try {
+                perPerson = Math.max(1, Math.min(2000, Integer.parseInt(maxPerPerson.trim())));
+            } catch (NumberFormatException ex) {
+                throw new IllegalArgumentException("maxPerPerson must be a number");
+            }
+        }
+        List<String> ids = new ArrayList<>();
+        String more = "";
+        if (userIds != null && !userIds.isBlank()) {
+            for (String id : userIds.split(",")) {
+                if (!id.isBlank()) {
+                    ids.add(id.trim());
+                }
+            }
+            if (ids.size() > 25) {
+                throw new IllegalArgumentException("At most 25 user IDs per call (got " + ids.size() + ")");
+            }
+        } else if (guildId != null && !guildId.isBlank()) {
+            Guild guild = jda.getGuildById(guildId.trim());
+            if (guild == null) {
+                throw new IllegalArgumentException("Server not found by guildId");
+            }
+            int p = 1;
+            if (page != null && !page.isBlank()) {
+                try {
+                    p = Math.max(1, Integer.parseInt(page.trim()));
+                } catch (NumberFormatException ex) {
+                    throw new IllegalArgumentException("page must be a number");
+                }
+            }
+            List<Member> members = guild.getMembers().stream().filter(m -> !m.getUser().isBot())
+                    .sorted((a, b) -> a.getId().compareTo(b.getId())).toList();
+            int start = (p - 1) * 25;
+            for (int i = start; i < Math.min(members.size(), start + 25); i++) {
+                ids.add(members.get(i).getId());
+            }
+            int pages = (members.size() + 24) / 25;
+            more = p < pages ? " Page " + p + " of " + pages + ": call again with page=" + (p + 1) + "."
+                    : " Page " + p + " of " + pages + ": that was the last page.";
+        } else {
+            throw new IllegalArgumentException("Give userIds or guildId");
+        }
+
+        int added = 0;
+        int peopleWithDms = 0;
+        List<String> failed = new ArrayList<>();
+        long selfId = jda.getSelfUser().getIdLong();
+        for (String id : ids) {
+            try {
+                User user = jda.retrieveUserById(id).complete();
+                PrivateChannel pc = user.openPrivateChannel().complete();
+                List<Message> history = pc.getIterableHistory().takeAsync(perPerson).get(60, TimeUnit.SECONDS);
+                int before = added;
+                for (Message m : history) {
+                    boolean fromBot = m.getAuthor().getIdLong() == selfId;
+                    if (m.getAuthor().isBot() && !fromBot) {
+                        continue;
+                    }
+                    if (store(m, user, fromBot, false, false)) {
+                        added++;
+                    }
+                }
+                if (!history.isEmpty()) {
+                    peopleWithDms++;
+                }
+                if (added == before && history.isEmpty()) {
+                    continue;
+                }
+            } catch (Exception ex) {
+                failed.add(id + " (" + ex.getMessage() + ")");
+            }
+        }
+        return "Backfill checked " + ids.size() + " people: " + peopleWithDms + " have DMs with the bot, " + added
+                + " DM(s) added to the archive (now " + records.size() + ")."
+                + (failed.isEmpty() ? "" : " Could not read: " + String.join("; ", failed) + ".") + more;
+    }
+
+    private OffsetDateTime parseTime(String value, String name) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String v = value.trim();
+        try {
+            return OffsetDateTime.parse(v);
+        } catch (DateTimeParseException ex) {
+            try {
+                return LocalDate.parse(v).atStartOfDay(compact.zone()).toOffsetDateTime();
+            } catch (DateTimeParseException ex2) {
+                throw new IllegalArgumentException(name + " must be an ISO date (2026-12-01) or date-time (2026-12-01T08:00:00-10:00)");
+            }
+        }
+    }
+
+    // ---- persistence: one DM per line, tab-separated, free text base64-encoded; a later line for the same message wins ----
+
+    private static String b64(String s) {
+        return Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String unb64(String s) {
+        return new String(Base64.getDecoder().decode(s), StandardCharsets.UTF_8);
+    }
+
+    private static String line(Rec r) {
+        return r.messageId() + "\t" + r.userId() + "\t" + b64(r.username()) + "\t" + b64(r.displayName()) + "\t"
+                + (r.fromBot() ? "out" : "in") + "\t" + r.at() + "\t" + b64(r.content()) + "\t"
+                + b64(String.join("\n", r.attachments())) + "\t" + (r.edited() ? "1" : "0");
+    }
+
+    private int load() {
+        if (file == null || !Files.exists(file)) {
+            return 0;
+        }
+        int lines = 0;
+        try {
+            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                if (line.isBlank() || line.startsWith("#")) {
+                    continue;
+                }
+                String[] f = line.split("\t", -1);
+                if (f.length < 9) {
+                    continue;
+                }
+                lines++;
+                String files = unb64(f[7]);
+                records.put(Long.parseUnsignedLong(f[0]), new Rec(f[0], f[1], unb64(f[2]), unb64(f[3]), "out".equals(f[4]),
+                        OffsetDateTime.parse(f[5]), unb64(f[6]),
+                        files.isEmpty() ? List.of() : Arrays.asList(files.split("\n")), "1".equals(f[8])));
+            }
+        } catch (Exception ex) {
+            System.err.println("Could not load the DM archive from " + file + ": " + ex.getMessage());
+        }
+        return lines;
+    }
+
+    private void append(Rec rec) {
+        if (file == null) {
+            return;
+        }
+        synchronized (fileLock) {
+            try {
+                if (!Files.exists(file)) {
+                    Path parent = file.toAbsolutePath().getParent();
+                    if (parent != null) {
+                        Files.createDirectories(parent);
+                    }
+                    Files.write(file, List.of(HEADER), StandardCharsets.UTF_8);
+                }
+                Files.write(file, List.of(line(rec)), StandardCharsets.UTF_8, StandardOpenOption.APPEND);
+            } catch (Exception ex) {
+                System.err.println("Could not write to the DM archive " + file + ": " + ex.getMessage());
+            }
+        }
+    }
+
+    private void rewrite() {
+        if (file == null) {
+            return;
+        }
+        synchronized (fileLock) {
+            try {
+                List<String> lines = new ArrayList<>(records.size() + 1);
+                lines.add(HEADER);
+                for (Rec r : records.values()) {
+                    lines.add(line(r));
+                }
+                Path parent = file.toAbsolutePath().getParent();
+                if (parent != null) {
+                    Files.createDirectories(parent);
+                }
+                Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+                Files.write(tmp, lines, StandardCharsets.UTF_8);
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (Exception ex) {
+                System.err.println("Could not rewrite the DM archive " + file + ": " + ex.getMessage());
+            }
+        }
+    }
+}

@@ -237,6 +237,105 @@ public class ServerDirectoryService extends ListenerAdapter {
                 + ". Reuse them any time by passing this link in attachmentUrls: " + sent.getJumpUrl();
     }
 
+    @Tool(name = "find_member", description = "Look up a person by user ID or by part of their name, username or server nickname, and see who they are in each server: nickname, roles, and when they joined. Use it to check what access or position someone has (for example whether they hold Full Access), to tell apart people with similar names, or to get a user ID from a name. Searches every server unless guildId is given. Returns up to 10 people.")
+    public String findMember(@ToolParam(description = "User ID, or part of a name, username or nickname") String query,
+                             @ToolParam(description = "Only look in this server", required = false) String guildId) {
+        if (query == null || query.isBlank()) {
+            throw new IllegalArgumentException("query cannot be empty");
+        }
+        String q = query.trim().toLowerCase();
+        List<Guild> guilds = new ArrayList<>();
+        if (guildId != null && !guildId.isBlank()) {
+            Guild guild = jda.getGuildById(guildId.trim());
+            if (guild == null) {
+                throw new IllegalArgumentException("Server not found by guildId");
+            }
+            guilds.add(guild);
+        } else {
+            guilds.addAll(jda.getGuilds());
+        }
+        // user ID -> one line per server the person matched in
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        Map<String, String> heading = new LinkedHashMap<>();
+        for (Guild guild : guilds) {
+            for (Member m : guild.getMembers()) {
+                User u = m.getUser();
+                String global = u.getGlobalName() == null ? "" : u.getGlobalName();
+                String nick = m.getNickname() == null ? "" : m.getNickname();
+                boolean match = u.getId().equals(q) || u.getName().toLowerCase().contains(q)
+                        || global.toLowerCase().contains(q) || nick.toLowerCase().contains(q);
+                if (!match) {
+                    continue;
+                }
+                heading.putIfAbsent(u.getId(), (global.isEmpty() ? u.getName() : global) + " | id " + u.getId()
+                        + " | username " + u.getName() + (u.isBot() ? " | BOT" : ""));
+                String roles = m.getRoles().isEmpty() ? "no roles"
+                        : m.getRoles().stream().map(Role::getName).collect(java.util.stream.Collectors.joining(", "));
+                found.computeIfAbsent(u.getId(), k -> new ArrayList<>()).add("  " + guild.getName() + ": "
+                        + (nick.isEmpty() ? "" : "nickname " + nick + "; ") + roles
+                        + (m.isOwner() ? "; server owner" : "")
+                        + (m.hasTimeJoined() ? "; joined " + m.getTimeJoined().toLocalDate() : ""));
+            }
+        }
+        if (found.isEmpty()) {
+            return "No member matches '" + query.trim() + "'.";
+        }
+        StringBuilder out = new StringBuilder();
+        int shown = 0;
+        for (Map.Entry<String, List<String>> e : found.entrySet()) {
+            if (shown == 10) {
+                out.append("(").append(found.size() - 10).append(" more match; narrow the search)\n");
+                break;
+            }
+            out.append(heading.get(e.getKey())).append("\n").append(String.join("\n", e.getValue())).append("\n");
+            shown++;
+        }
+        return out.toString().stripTrailing();
+    }
+
+    @Tool(name = "list_role_members", description = "List everyone who holds a role in a server, with their user IDs. Give the role as its ID or its exact name (for example Full Access). Use it to see who has a level of access, or to build the recipient list for a group message.")
+    public String listRoleMembers(@ToolParam(description = "Discord server ID") String guildId,
+                                  @ToolParam(description = "Role ID or exact role name") String role) {
+        if (guildId == null || guildId.isBlank()) {
+            throw new IllegalArgumentException("guildId cannot be empty");
+        }
+        Guild guild = jda.getGuildById(guildId.trim());
+        if (guild == null) {
+            throw new IllegalArgumentException("Server not found by guildId");
+        }
+        if (role == null || role.isBlank()) {
+            throw new IllegalArgumentException("role cannot be empty");
+        }
+        Role found = null;
+        try {
+            found = guild.getRoleById(role.trim());
+        } catch (Exception ex) {
+            // not an ID: fall through to the name lookup
+        }
+        if (found == null) {
+            List<Role> byName = guild.getRolesByName(role.trim(), true);
+            if (byName.size() > 1) {
+                throw new IllegalArgumentException("More than one role is named '" + role.trim() + "'; pass the role ID");
+            }
+            found = byName.isEmpty() ? null : byName.get(0);
+        }
+        if (found == null) {
+            throw new IllegalArgumentException("Role not found in " + guild.getName() + ": " + role.trim());
+        }
+        List<Member> members = guild.getMembersWithRoles(found);
+        if (members.isEmpty()) {
+            return "Nobody in " + guild.getName() + " holds " + found.getName() + ".";
+        }
+        StringBuilder out = new StringBuilder(found.getName() + " in " + guild.getName() + " (" + members.size() + "):\n");
+        for (Member m : members) {
+            User u = m.getUser();
+            String name = m.getNickname() != null && !m.getNickname().isBlank() ? m.getNickname()
+                    : u.getGlobalName() != null ? u.getGlobalName() : u.getName();
+            out.append("- ").append(name).append(" | id ").append(u.getId()).append(u.isBot() ? " | BOT" : "").append("\n");
+        }
+        return out.toString().stripTrailing();
+    }
+
     // ---- structure events ----
 
     @Override

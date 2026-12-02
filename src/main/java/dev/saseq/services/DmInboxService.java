@@ -102,6 +102,9 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
 
     private final JDA jda;
     private final CompactFormatter compact;
+    private final PersonNotesService personNotes;
+    /** How many saved notes about the sender ride along in a push. */
+    private static final int NOTES_IN_PUSH = 8;
     private final Deque<InboxEntry> inbox = new ArrayDeque<>();
     /** How many earlier messages of the conversation ride along in each webhook push. */
     private static final int CONTEXT_MESSAGES = 6;
@@ -150,6 +153,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
 
     public DmInboxService(JDA jda,
                           CompactFormatter compact,
+                          PersonNotesService personNotes,
                           Environment env,
                           @Value("${WEBHOOK_SECRET_HEADER:X-Webhook-Secret}") String webhookSecretHeader,
                           @Value("${WEBHOOK_CHANNEL_IDS:}") String webhookChannelIds,
@@ -164,6 +168,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                           @Value("${INBOX_FILE:}") String inboxFilePath) {
         this.jda = jda;
         this.compact = compact;
+        this.personNotes = personNotes;
         this.inboxFile = (inboxFilePath == null || inboxFilePath.isBlank()) ? null : Path.of(inboxFilePath.trim());
         loadInbox();
         this.batchQuietMillis = seconds(batchQuietSeconds, 120, "WEBHOOK_BATCH_QUIET_SECONDS");
@@ -535,6 +540,32 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                         placeOf(message), false, false, null);
             }
         }
+    }
+
+    /**
+     * Every DM still in the inbox, oldest first, as {messageId, userId, username, displayName,
+     * receivedAt (ISO), content, attachment file names joined by newlines}. Used once to seed the
+     * DM archive.
+     */
+    public List<String[]> inboxExport() {
+        List<String[]> out = new ArrayList<>();
+        synchronized (inbox) {
+            for (InboxEntry e : inbox) {
+                String files = e.attachmentUrls().stream().map(DmInboxService::fileNameOf).collect(Collectors.joining("\n"));
+                out.add(new String[] {e.messageId(), e.userId(), e.username(), e.displayName(),
+                        e.receivedAt().toString(), e.content(), files});
+            }
+        }
+        return out;
+    }
+
+    private static String fileNameOf(String url) {
+        String u = url;
+        int q = u.indexOf('?');
+        if (q >= 0) {
+            u = u.substring(0, q);
+        }
+        return u.substring(u.lastIndexOf('/') + 1);
     }
 
     private InboxEntry toEntry(Message message) {
@@ -946,6 +977,9 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                         + "\"nickname\":" + jsonOrNull(nickname) + ","
                         + "\"roles\":[" + roles.stream().map(r -> "\"" + escape(r) + "\"").collect(Collectors.joining(",")) + "]"
                         + "},"
+                // What agents have saved about this person for this server; empty for a multi-sender batch.
+                + "\"senderNotes\":[" + (senderCount > 1 ? "" : personNotes.notesFor(first.userId(), batch.guildId, NOTES_IN_PUSH).stream()
+                        .map(n -> "\"" + escape(n) + "\"").collect(Collectors.joining(","))) + "],"
                 + "\"receivedAt\":\"" + escape(first.receivedAt().toString()) + "\","
                 + "\"receivedAtLocal\":\"" + escape(compact.time(first.receivedAt())) + "\","
                 + "\"content\":\"" + escape(content) + "\","
