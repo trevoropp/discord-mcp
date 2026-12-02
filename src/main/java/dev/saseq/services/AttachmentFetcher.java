@@ -47,9 +47,21 @@ public class AttachmentFetcher {
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
 
+    /** A downloaded file. Build a new FileUpload from it for every message it is attached to. */
+    public record Fetched(String name, byte[] data) {
+        public FileUpload upload() {
+            return FileUpload.fromData(data, name);
+        }
+    }
+
     /** Parses a comma- or newline-separated list of URLs and downloads each into a FileUpload. */
     public List<FileUpload> fetch(String urls) {
-        List<FileUpload> uploads = new ArrayList<>();
+        return fetchRaw(urls).stream().map(Fetched::upload).toList();
+    }
+
+    /** Same as {@link #fetch} but keeps the bytes, so the same files can go to several recipients. */
+    public List<Fetched> fetchRaw(String urls) {
+        List<Fetched> uploads = new ArrayList<>();
         if (urls == null || urls.isBlank()) {
             return uploads;
         }
@@ -97,7 +109,7 @@ public class AttachmentFetcher {
         return urls;
     }
 
-    private FileUpload download(String url) {
+    private Fetched download(String url) {
         URI uri;
         try {
             uri = URI.create(url);
@@ -133,7 +145,7 @@ public class AttachmentFetcher {
         if (data.length > MAX_BYTES) {
             throw new IllegalArgumentException("Attachment is " + (data.length / (1024 * 1024)) + " MB; the limit is 8 MB: " + url);
         }
-        return FileUpload.fromData(data, fileName(uri, response));
+        return new Fetched(fileName(uri, response), data);
     }
 
     /** Turns a Google Drive share link into its direct-download form; other URLs pass through. */

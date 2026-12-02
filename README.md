@@ -336,6 +336,8 @@ Remote MCP Connector:
 >
 > **Failure alert.** After 3 failed pushes in a row to one server's webhook, the bot DMs `WEBHOOK_ALERT_USER_ID` (at most once an hour per server).
 >
+> **DM archive and notes.** Every DM in and out is appended to `DM_ARCHIVE_FILE` and person notes are kept in `NOTES_FILE` (both default to files next to `INBOX_FILE`). Notes are scoped to a server or `all`; scoping is a convention for agents, not access control.
+>
 > **File storage.** `store_file` posts files to the server's channel whose name ends with `MEDIA_CHANNEL_SUFFIX` (default `announcer-media`) and returns a message link. A Discord message link is accepted anywhere `attachmentUrls` is, and attaches that message's files fresh, so stored files do not expire the way plain Discord file URLs do.
 > To mirror every DM conversation into a per-server log channel (for managers to read without an agent), set `DM_LOG_CHANNELS` to comma-separated `guildId:channelId` pairs. Each DM, and each reply the bot sends, is posted to the log channel of every mapped server the member belongs to; someone in none of them goes to `DM_LOG_FALLBACK_CHANNEL_ID` if set. Times are shown in `DM_LOG_TIMEZONE` (default `Pacific/Honolulu`). Content is posted verbatim, so restrict those channels to management.
 > Fields: `type`, `isRetry`, `guildId` (null for DMs), `routedGuildId`, `routedGuildName`, `memberGuildIds`, `channelId`, `channelName` (null for DMs), `messageId`, `messageIds`, `messageCount`, `userId`, `username`, `displayName`, `sender` (`name`, `nickname`, `roles` in the routed server), `receivedAt`, `receivedAtLocal`, `content`, `attachments`, and `recentMessages`: the 6 messages of that conversation before this push (oldest first, each with `from`, `fromUserId`, `isBot`, `at`, `atIso`, `text`, `attachments`), so an agent can usually reply without reading the thread.
@@ -350,6 +352,14 @@ Remote MCP Connector:
 - [`get_updates_since`](): All new messages across channels since a time (`sinceMinutes` or `since`), grouped by server and channel; one call for a periodic sweep
 - [`read_messages`](): Read message history from a specific channel (includes attachment metadata, supports `count` 1-100 and optional cursor: `before` or `after` or `around`)
 - [`add_reaction`](): React to a message (server channel or DM) as a lightweight acknowledgement instead of a reply
+- [`search_dms`](): Search the bot's permanent archive of every DM (both directions) by words, person and date
+- [`backfill_dm_archive`](): Copy older DM conversations from Discord into the archive
+- [`save_person_note`](): Save a lasting note about a person, scoped to a server or shared; notes ride along in pushes as `senderNotes`
+- [`get_person_notes`](): Read the notes about a person
+- [`delete_person_note`](): Delete a note by number
+- [`send_bulk_private_message`](): DM up to 50 people (IDs and/or a role) in one call, with `{name}`/`{first}`, a dry run, and a delivery report
+- [`find_member`](): Look up a person by ID or name and see their nickname and roles in each server
+- [`list_role_members`](): Everyone who holds a role in a server
 - [`list_servers`](): Live directory of every server, category and channel with IDs and watch/media/dm-log flags
 - [`set_channel_watch`](): Add, change (`fast`/`batched`) or remove channels whose every message is pushed to the agent
 - [`store_file`](): Save files to the server's private media channel and get a non-expiring link to reuse them

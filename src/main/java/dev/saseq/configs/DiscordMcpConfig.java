@@ -1,7 +1,9 @@
 package dev.saseq.configs;
 
 import dev.saseq.services.DiscordService;
+import dev.saseq.services.DmArchiveService;
 import dev.saseq.services.DmInboxService;
+import dev.saseq.services.PersonNotesService;
 import dev.saseq.services.MessageService;
 import dev.saseq.services.UserService;
 import dev.saseq.services.ChannelService;
@@ -50,12 +52,16 @@ public class DiscordMcpConfig {
                                              ForumService forumService,
                                              DmInboxService dmInboxService,
                                              ServerDirectoryService serverDirectoryService,
+                                             DmArchiveService dmArchiveService,
+                                             PersonNotesService personNotesService,
                                              ToolUsageStats toolUsageStats) {
         ToolCallbackProvider provider = MethodToolCallbackProvider.builder().toolObjects(
                 discordService,
                 messageService,
                 dmInboxService,
                 serverDirectoryService,
+                dmArchiveService,
+                personNotesService,
                 userService,
                 channelService,
                 categoryService,

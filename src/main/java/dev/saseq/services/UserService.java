@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Service
@@ -195,6 +196,146 @@ public class UserService {
         // Replying to someone means their pending DMs have been handled.
         dmInbox.markReadFromUser(userId);
         return "Message sent successfully. Message link: " + sentMessage.getJumpUrl();
+    }
+
+    private static final int BULK_MAX_RECIPIENTS = 50;
+    private static final long BULK_WAIT_MILLIS = 50_000;
+
+    @Tool(name = "send_bulk_private_message", description = "Send the same DM to many people in one call instead of one send_private_message per person. Recipients are userIds (comma-separated) and/or everyone holding a role (role = role ID or exact role name, with guildId); bots are skipped and nobody gets it twice. Up to " + BULK_MAX_RECIPIENTS + " recipients per call. In the message, {name} becomes the person's name (server nickname when guildId is given) and {first} their first name. attachmentUrls works as in send_private_message; the files are downloaded once. Returns who received it and, for anyone it could not reach, why (usually their DMs are closed), so you can follow up another way. Pass dryRun=true to see the recipient list without sending anything; do that first for any role-based send. Each DM is still copied to the DM log and the archive.")
+    public String sendBulkPrivateMessage(@ToolParam(description = "Comma-separated user IDs", required = false) String userIds,
+                                         @ToolParam(description = "Server used for the role and for nicknames", required = false) String guildId,
+                                         @ToolParam(description = "Role ID or exact role name: everyone in guildId holding it is added", required = false) String role,
+                                         @ToolParam(description = "Message content; may use {name} and {first}", required = false) String message,
+                                         @ToolParam(description = "Comma-separated URLs of files to attach", required = false) String attachmentUrls,
+                                         @ToolParam(description = "true = list the recipients and send nothing", required = false) String dryRun) {
+        Guild guild = null;
+        if (guildId != null && !guildId.isBlank()) {
+            guild = jda.getGuildById(guildId.trim());
+            if (guild == null) {
+                throw new IllegalArgumentException("Server not found by guildId");
+            }
+        }
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        if (userIds != null && !userIds.isBlank()) {
+            for (String id : userIds.split("[,\\n]")) {
+                if (!id.isBlank()) {
+                    ids.add(id.trim());
+                }
+            }
+        }
+        if (role != null && !role.isBlank()) {
+            if (guild == null) {
+                throw new IllegalArgumentException("guildId is required when role is given");
+            }
+            net.dv8tion.jda.api.entities.Role found = null;
+            try {
+                found = guild.getRoleById(role.trim());
+            } catch (Exception ex) {
+                // not an ID: fall through to the name lookup
+            }
+            if (found == null) {
+                List<net.dv8tion.jda.api.entities.Role> byName = guild.getRolesByName(role.trim(), true);
+                if (byName.size() > 1) {
+                    throw new IllegalArgumentException("More than one role is named '" + role.trim() + "'; pass the role ID");
+                }
+                found = byName.isEmpty() ? null : byName.get(0);
+            }
+            if (found == null) {
+                throw new IllegalArgumentException("Role not found in " + guild.getName() + ": " + role.trim());
+            }
+            for (Member m : guild.getMembersWithRoles(found)) {
+                if (!m.getUser().isBot()) {
+                    ids.add(m.getId());
+                }
+            }
+        }
+        if (ids.isEmpty()) {
+            throw new IllegalArgumentException("No recipients: give userIds, or role with guildId");
+        }
+        if (ids.size() > BULK_MAX_RECIPIENTS) {
+            throw new IllegalArgumentException(ids.size() + " recipients; the limit is " + BULK_MAX_RECIPIENTS
+                    + " per call. Split the list and call again.");
+        }
+        boolean preview = "true".equalsIgnoreCase(dryRun);
+        List<AttachmentFetcher.Fetched> files = preview ? List.of() : attachments.fetchRaw(attachmentUrls);
+        boolean hasText = message != null && !message.isBlank();
+        if (!preview && !hasText && files.isEmpty()) {
+            throw new IllegalArgumentException("message cannot be empty unless attachmentUrls is given");
+        }
+
+        // Resolve everyone first so a bad ID is reported before anything is sent.
+        java.util.LinkedHashMap<String, User> users = new java.util.LinkedHashMap<>();
+        java.util.LinkedHashMap<String, String> names = new java.util.LinkedHashMap<>();
+        List<String> problems = new java.util.ArrayList<>();
+        long selfId = jda.getSelfUser().getIdLong();
+        for (String id : ids) {
+            try {
+                User user = getUserById(id);
+                if (user == null) {
+                    user = jda.retrieveUserById(id).complete();
+                }
+                if (user.isBot() || user.getIdLong() == selfId) {
+                    continue;
+                }
+                users.put(id, user);
+                names.put(id, compact.bestName(user, guild));
+            } catch (Exception ex) {
+                problems.add("- " + id + ": user not found");
+            }
+        }
+        int notFound = problems.size();
+        if (preview) {
+            return "Dry run, nothing sent. " + users.size() + " recipient(s):\n"
+                    + names.entrySet().stream().map(e -> "- " + e.getValue() + " (" + e.getKey() + ")").collect(Collectors.joining("\n"))
+                    + (problems.isEmpty() ? "" : "\nProblems:\n" + String.join("\n", problems));
+        }
+        for (String id : users.keySet()) {
+            if (hasText && personalize(message, names.get(id)).length() > 2000) {
+                throw new IllegalArgumentException("The message is over Discord's 2000 character limit for " + names.get(id) + "; nothing was sent");
+            }
+        }
+
+        java.util.LinkedHashMap<String, java.util.concurrent.CompletableFuture<Message>> sends = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, User> e : users.entrySet()) {
+            String text = hasText ? personalize(message, names.get(e.getKey())) : null;
+            sends.put(e.getKey(), e.getValue().openPrivateChannel()
+                    .flatMap(channel -> bulkSend(channel, text, files))
+                    .submit());
+        }
+        long deadline = System.currentTimeMillis() + BULK_WAIT_MILLIS;
+        int delivered = 0;
+        for (Map.Entry<String, java.util.concurrent.CompletableFuture<Message>> e : sends.entrySet()) {
+            String who = names.get(e.getKey()) + " (" + e.getKey() + ")";
+            try {
+                e.getValue().get(Math.max(1, deadline - System.currentTimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS);
+                delivered++;
+            } catch (java.util.concurrent.TimeoutException ex) {
+                problems.add("- " + who + ": still sending when this call returned (Discord is rate limiting); it should arrive, check search_dms before resending");
+            } catch (Exception ex) {
+                Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                if (cause instanceof ErrorResponseException ere && ere.getErrorResponse() == ErrorResponse.CANNOT_SEND_TO_USER) {
+                    problems.add("- " + who + ": cannot be DMed (their DMs are closed or they blocked the bot)");
+                } else {
+                    problems.add("- " + who + ": " + cause.getMessage());
+                }
+            }
+        }
+        return "Sent to " + delivered + " of " + (users.size() + notFound) + " recipient(s)."
+                + (problems.isEmpty() ? "" : "\nNot delivered:\n" + String.join("\n", problems));
+    }
+
+    private static net.dv8tion.jda.api.requests.RestAction<Message> bulkSend(
+            net.dv8tion.jda.api.entities.channel.concrete.PrivateChannel channel, String text, List<AttachmentFetcher.Fetched> files) {
+        if (files.isEmpty()) {
+            return channel.sendMessage(text);
+        }
+        List<FileUpload> uploads = files.stream().map(AttachmentFetcher.Fetched::upload).toList();
+        return text == null ? channel.sendFiles(uploads) : channel.sendMessage(text).addFiles(uploads);
+    }
+
+    private static String personalize(String message, String name) {
+        String first = name == null ? "" : name.trim().split("\\s+")[0];
+        return message.replace("{name}", name == null ? "" : name).replace("{first}", first);
     }
 
     /**
