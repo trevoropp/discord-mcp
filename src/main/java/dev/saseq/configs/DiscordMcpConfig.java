@@ -16,6 +16,7 @@ import dev.saseq.services.InviteService;
 import dev.saseq.services.ChannelPermissionService;
 import dev.saseq.services.EmojiService;
 import dev.saseq.services.ForumService;
+import dev.saseq.services.ServerDirectoryService;
 import dev.saseq.services.ToolUsageStats;
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.JDABuilder;
@@ -48,11 +49,13 @@ public class DiscordMcpConfig {
                                              EmojiService emojiService,
                                              ForumService forumService,
                                              DmInboxService dmInboxService,
+                                             ServerDirectoryService serverDirectoryService,
                                              ToolUsageStats toolUsageStats) {
         ToolCallbackProvider provider = MethodToolCallbackProvider.builder().toolObjects(
                 discordService,
                 messageService,
                 dmInboxService,
+                serverDirectoryService,
                 userService,
                 channelService,
                 categoryService,

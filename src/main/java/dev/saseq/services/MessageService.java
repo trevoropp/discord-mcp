@@ -33,11 +33,13 @@ public class MessageService {
     private final JDA jda;
     private final CompactFormatter compact;
     private final AttachmentFetcher attachments;
+    private final DmInboxService dmInbox;
 
-    public MessageService(JDA jda, CompactFormatter compact, AttachmentFetcher attachments) {
+    public MessageService(JDA jda, CompactFormatter compact, AttachmentFetcher attachments, DmInboxService dmInbox) {
         this.jda = jda;
         this.compact = compact;
         this.attachments = attachments;
+        this.dmInbox = dmInbox;
     }
 
     /**
@@ -69,7 +71,7 @@ public class MessageService {
      * @param message   The content of the message to be sent.
      * @return A confirmation message with a link to the sent message.
      */
-    @Tool(name = "send_message", description = "Send a message to a specific channel, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A file that only exists in your workspace must be uploaded somewhere with a URL first.")
+    @Tool(name = "send_message", description = "Send a message to a specific channel, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. A file that only exists in your workspace must be uploaded somewhere with a URL first. If a message only needs acknowledging, use add_reaction instead of sending a reply.")
     public String sendMessage(@ToolParam(description = "Discord channel ID") String channelId,
                               @ToolParam(description = "Message content (may be empty when attachments are given)", required = false) String message,
                               @ToolParam(description = "Comma-separated URLs of files to attach", required = false) String attachmentUrls) {
@@ -228,13 +230,14 @@ public class MessageService {
      * One call that returns everything new across many channels, so a periodic sweep is a single
      * request instead of one read_messages call per channel.
      */
-    @Tool(name = "get_updates_since", description = "Return all new messages across channels since a point in time, grouped by server and channel, oldest first. Use this for a periodic sweep instead of calling read_messages on each channel. Give either sinceMinutes (e.g. 30) or since (ISO date-time). By default covers every text channel the bot can read in every server; pass channelIds to narrow it. Messages from bots are skipped unless includeBots is true. A channel that hits limitPerChannel is marked truncated; use read_messages with after to page it. The reply ends with nextSince: pass that value as since on the next sweep so consecutive sweeps neither overlap nor leave a gap. Output is compact by default (local time, name, text); verbose=true adds IDs, user IDs and mention details.")
+    @Tool(name = "get_updates_since", description = "Return all new messages across channels since a point in time, grouped by server and channel, oldest first. Use this for a periodic sweep instead of calling read_messages on each channel. Give either sinceMinutes (e.g. 30) or since (ISO date-time). By default covers every text channel the bot can read in every server, including channels created since the last sweep; pass guildId to cover one whole server (preferred over a remembered channel list, which goes stale), or channelIds to narrow it further. Messages from bots are skipped unless includeBots is true. A channel that hits limitPerChannel is marked truncated; use read_messages with after to page it. The reply ends with nextSince: pass that value as since on the next sweep so consecutive sweeps neither overlap nor leave a gap. Output is compact by default (local time, name, text); verbose=true adds IDs, user IDs and mention details.")
     public String getUpdatesSince(@ToolParam(description = "Look back this many minutes (1-10080). Ignored if since is given.", required = false) String sinceMinutes,
                                   @ToolParam(description = "Only messages sent at or after this time. ISO date-time, e.g. 2026-10-07T08:00:00-10:00", required = false) String since,
                                   @ToolParam(description = "Comma-separated channel IDs to check. Omit to check every readable text channel in every server.", required = false) String channelIds,
                                   @ToolParam(description = "Max messages per channel, 1-100 (default 50)", required = false) String limitPerChannel,
                                   @ToolParam(description = "true = include messages posted by bots (default false)", required = false) String includeBots,
-                                  @ToolParam(description = "true = full detail per message (IDs, user IDs, usernames, mention legend). Default false = compact one-line format.", required = false) String verbose) {
+                                  @ToolParam(description = "true = full detail per message (IDs, user IDs, usernames, mention legend). Default false = compact one-line format.", required = false) String verbose,
+                                  @ToolParam(description = "Only this server: every text channel the bot can read in it. Ignored if channelIds is given.", required = false) String guildId) {
         Instant sinceTime = parseTime(since, "since");
         boolean full = "true".equalsIgnoreCase(verbose);
         if (sinceTime == null) {
@@ -268,7 +271,15 @@ public class MessageService {
                 channels.add(c);
             }
         } else {
-            for (Guild guild : jda.getGuilds()) {
+            List<Guild> guilds = jda.getGuilds();
+            if (isProvided(guildId)) {
+                Guild only = jda.getGuildById(guildId.trim());
+                if (only == null) {
+                    throw new IllegalArgumentException("Server not found by guildId");
+                }
+                guilds = List.of(only);
+            }
+            for (Guild guild : guilds) {
                 for (TextChannel c : guild.getTextChannels()) {
                     if (guild.getSelfMember().hasPermission(c, Permission.VIEW_CHANNEL, Permission.MESSAGE_HISTORY)) {
                         channels.add(c);
@@ -419,30 +430,35 @@ public class MessageService {
      * @param emoji     The emoji to add as a reaction (can be a Unicode character or a custom emoji string).
      * @return A confirmation message with a link to the message that was reacted to.
      */
-    @Tool(name = "add_reaction", description = "Add a reaction (emoji) to a specific message")
-    public String addReaction(@ToolParam(description = "Discord channel ID") String channelId,
+    @Tool(name = "add_reaction", description = "React to a message with an emoji. This is the cheap way to acknowledge: when a message needs no written answer (a thanks, an FYI, a confirmation, a photo that was received), react instead of replying so the sender and everyone else can see the bot saw it. Suggested: \uD83D\uDC40 seen and working on it, \u2705 done or confirmed, \uD83D\uDC4D acknowledged. For a server message give channelId and messageId. For a DM give userId and messageId instead of channelId; that also marks the person's DMs as read.")
+    public String addReaction(@ToolParam(description = "Discord channel ID (omit when reacting to a DM)", required = false) String channelId,
                               @ToolParam(description = "Discord message ID") String messageId,
-                              @ToolParam(description = "Emoji (Unicode or string)") String emoji) {
-        if (channelId == null || channelId.isEmpty()) {
-            throw new IllegalArgumentException("channelId cannot be null");
-        }
+                              @ToolParam(description = "Emoji: a Unicode emoji, or a custom emoji as <:name:id>") String emoji,
+                              @ToolParam(description = "For a DM: the user ID of the person whose DM this is", required = false) String userId) {
         if (messageId == null || messageId.isEmpty()) {
             throw new IllegalArgumentException("messageId cannot be null");
         }
         if (emoji == null || emoji.isEmpty()) {
             throw new IllegalArgumentException("emoji cannot be null");
         }
-
-        MessageChannel channel = getMessageChannelById(channelId);
+        boolean dm = !isProvided(channelId);
+        if (dm && !isProvided(userId)) {
+            throw new IllegalArgumentException("Give channelId for a server message, or userId for a DM");
+        }
+        Emoji reaction = Emoji.fromFormatted(emoji.trim());
+        if (dm) {
+            User user = jda.retrieveUserById(userId.trim()).complete();
+            user.openPrivateChannel().complete().addReactionById(messageId.trim(), reaction).complete();
+            // Reacting to someone's DM means it has been seen and handled.
+            dmInbox.markReadFromUser(userId.trim());
+            return "Reacted " + emoji.trim() + " to the DM from " + user.getName() + ".";
+        }
+        MessageChannel channel = getMessageChannelById(channelId.trim());
         if (channel == null) {
             throw new IllegalArgumentException("Channel not found by channelId");
         }
-        Message message = channel.retrieveMessageById(messageId).complete();
-        if (message == null) {
-            throw new IllegalArgumentException("Message not found by messageId");
-        }
-        message.addReaction(Emoji.fromUnicode(emoji)).queue();
-        return "Added reaction successfully. Message link: " + message.getJumpUrl();
+        channel.addReactionById(messageId.trim(), reaction).complete();
+        return "Reacted " + emoji.trim() + " in #" + channel.getName() + ".";
     }
 
     /**

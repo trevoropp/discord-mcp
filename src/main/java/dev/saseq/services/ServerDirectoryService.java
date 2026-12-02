@@ -1,0 +1,431 @@
+package dev.saseq.services;
+
+import net.dv8tion.jda.api.JDA;
+import net.dv8tion.jda.api.Permission;
+import net.dv8tion.jda.api.entities.Guild;
+import net.dv8tion.jda.api.entities.Member;
+import net.dv8tion.jda.api.entities.Message;
+import net.dv8tion.jda.api.entities.Role;
+import net.dv8tion.jda.api.entities.User;
+import net.dv8tion.jda.api.entities.channel.ChannelType;
+import net.dv8tion.jda.api.entities.channel.attribute.ICategorizableChannel;
+import net.dv8tion.jda.api.entities.channel.concrete.Category;
+import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
+import net.dv8tion.jda.api.entities.channel.middleman.GuildChannel;
+import net.dv8tion.jda.api.events.channel.ChannelCreateEvent;
+import net.dv8tion.jda.api.events.channel.ChannelDeleteEvent;
+import net.dv8tion.jda.api.events.channel.update.ChannelUpdateNameEvent;
+import net.dv8tion.jda.api.events.guild.member.GuildMemberJoinEvent;
+import net.dv8tion.jda.api.events.guild.member.GuildMemberRemoveEvent;
+import net.dv8tion.jda.api.events.guild.update.GuildUpdateNameEvent;
+import net.dv8tion.jda.api.events.message.react.MessageReactionAddEvent;
+import net.dv8tion.jda.api.hooks.ListenerAdapter;
+import net.dv8tion.jda.api.utils.FileUpload;
+import org.springframework.ai.tool.annotation.Tool;
+import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * The live map of what the bot can see, and the events that keep an agent's picture of it current.
+ *
+ * {@code list_servers} reads straight from Discord every time, so a new channel, a renamed channel
+ * or a renamed server shows up at once with no configuration. {@code set_channel_watch} edits the
+ * list of channels whose every message is pushed to the server's agent. {@code store_file} keeps
+ * files in the server's private media channel (the channel whose name ends with
+ * {@code MEDIA_CHANNEL_SUFFIX}, default {@code announcer-media}).
+ *
+ * It also pushes structure and people events to the server's agent webhook: {@code channel_created},
+ * {@code channel_renamed}, {@code channel_deleted}, {@code server_renamed}, {@code member_joined},
+ * {@code member_left}, and {@code reaction_added} when someone answers one of the bot's own
+ * messages with a decision emoji ({@code WEBHOOK_REACTION_EMOJIS}, default check mark and cross).
+ * In a server channel only approvers count: anyone listed in {@code WEBHOOK_APPROVER_IDS}, anyone
+ * holding the role named by {@code WEBHOOK_APPROVER_ROLE} (default "Full Access"), administrators
+ * and the owner. In a DM the person the bot wrote to always counts.
+ */
+@Service
+public class ServerDirectoryService extends ListenerAdapter {
+
+    private final JDA jda;
+    private final DmInboxService inbox;
+    private final AttachmentFetcher attachments;
+    private final String mediaSuffix;
+    private final Set<String> dmLogChannelIds = new HashSet<>();
+    private final Set<String> approverIds = new HashSet<>();
+    private final String approverRole;
+    private final Set<String> decisionEmojis = new HashSet<>();
+
+    public ServerDirectoryService(JDA jda,
+                                  DmInboxService inbox,
+                                  AttachmentFetcher attachments,
+                                  @Value("${MEDIA_CHANNEL_SUFFIX:announcer-media}") String mediaChannelSuffix,
+                                  @Value("${DM_LOG_CHANNELS:}") String dmLogChannels,
+                                  @Value("${WEBHOOK_APPROVER_IDS:}") String approvers,
+                                  @Value("${WEBHOOK_APPROVER_ROLE:Full Access}") String approverRoleName,
+                                  @Value("${WEBHOOK_REACTION_EMOJIS:}") String reactionEmojis) {
+        this.jda = jda;
+        this.inbox = inbox;
+        this.attachments = attachments;
+        this.mediaSuffix = mediaChannelSuffix == null || mediaChannelSuffix.isBlank()
+                ? "announcer-media" : mediaChannelSuffix.trim().toLowerCase();
+        for (String pair : csv(dmLogChannels)) {
+            String[] parts = pair.split(":");
+            if (parts.length == 2) {
+                dmLogChannelIds.add(parts[1].trim());
+            }
+        }
+        approverIds.addAll(csv(approvers));
+        this.approverRole = approverRoleName == null ? "" : approverRoleName.trim();
+        List<String> emojis = csv(reactionEmojis);
+        decisionEmojis.addAll(emojis.isEmpty() ? List.of("✅", "❌") : emojis);
+        jda.addEventListener(this);
+        System.out.println("Server directory: change, member and reaction events on; media channels end with '"
+                + this.mediaSuffix + "'; " + approverIds.size() + " approver ID(s) plus role '" + this.approverRole + "'");
+    }
+
+    private static List<String> csv(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(raw.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
+    }
+
+    private static Map<String, Object> fields() {
+        return new LinkedHashMap<>();
+    }
+
+    private boolean isMedia(String channelName) {
+        return channelName != null && channelName.toLowerCase().endsWith(mediaSuffix);
+    }
+
+    /** The server's private file-storage channel, or null when it has none. */
+    private TextChannel mediaChannel(Guild guild) {
+        for (TextChannel c : guild.getTextChannels()) {
+            if (isMedia(c.getName())) {
+                return c;
+            }
+        }
+        return null;
+    }
+
+    // ---- tools ----
+
+    @Tool(name = "list_servers", description = "The live directory of every server the bot is in: server name and ID, then every category and channel with its ID, read fresh from Discord on each call. Use it to confirm servers and channels before acting, and after a channel_created, channel_renamed, channel_deleted or server_renamed event; never rely on a remembered channel list. Flags per channel: watch:fast or watch:batched (every message there is pushed to the agent without a mention), media (the private file-storage channel, see store_file), dm-log (the bot's DM mirror), no-access (the bot cannot view it), and the channel type when it is not a text channel. Pass guildId to list one server only.")
+    public String listServers(@ToolParam(description = "Only this server (omit for all servers)", required = false) String guildId) {
+        List<Guild> guilds = new ArrayList<>();
+        if (guildId != null && !guildId.isBlank()) {
+            Guild guild = jda.getGuildById(guildId.trim());
+            if (guild == null) {
+                throw new IllegalArgumentException("Server not found by guildId");
+            }
+            guilds.add(guild);
+        } else {
+            guilds.addAll(jda.getGuilds());
+        }
+        StringBuilder out = new StringBuilder();
+        for (Guild guild : guilds) {
+            Member self = guild.getSelfMember();
+            List<GuildChannel> channels = guild.getChannels();
+            long count = channels.stream().filter(c -> c.getType() != ChannelType.CATEGORY).count();
+            out.append("## ").append(guild.getName()).append(" | id ").append(guild.getId())
+               .append(" | ").append(guild.getMemberCount()).append(" members | ").append(count).append(" channels | agent webhook ")
+               .append(inbox.isRouted(guild.getId()) ? "on" : "off").append("\n");
+            for (GuildChannel channel : channels) {
+                if (channel.getType() == ChannelType.CATEGORY) {
+                    out.append("[").append(channel.getName()).append("] ").append(channel.getId()).append("\n");
+                    continue;
+                }
+                List<String> flags = new ArrayList<>();
+                if (channel.getType() != ChannelType.TEXT) {
+                    flags.add(channel.getType().name().toLowerCase());
+                }
+                String mode = inbox.watchMode(channel.getId());
+                if (mode != null) {
+                    flags.add("watch:" + mode);
+                }
+                if (isMedia(channel.getName())) {
+                    flags.add("media");
+                }
+                if (dmLogChannelIds.contains(channel.getId())) {
+                    flags.add("dm-log");
+                }
+                if (!self.hasPermission(channel, Permission.VIEW_CHANNEL)) {
+                    flags.add("no-access");
+                }
+                out.append("  #").append(channel.getName()).append(" ").append(channel.getId());
+                if (!flags.isEmpty()) {
+                    out.append(" (").append(String.join(", ", flags)).append(")");
+                }
+                out.append("\n");
+            }
+        }
+        out.append("(@mentions of the bot and urgent keywords push from every channel; watched channels push every message)");
+        return out.toString();
+    }
+
+    @Tool(name = "set_channel_watch", description = "Add, change or remove watched channels. In a watched channel every human message is pushed to that server's agent webhook with no @mention needed (threads follow their parent channel). mode=fast pushes each sender's messages after a short hold, for channels where a reply is time-sensitive (attendance, shift swaps). mode=batched waits until the channel has been quiet for about 2 minutes (5 minutes at most) and pushes the whole exchange as one event, which costs far fewer agent runs in busy channels. mode=off stops watching. The setting is saved and survives restarts. @mentions and urgent keywords always push at once from any channel, watched or not. Use list_servers to see current settings.")
+    public String setChannelWatch(@ToolParam(description = "Comma-separated channel IDs") String channelIds,
+                                  @ToolParam(description = "fast, batched or off") String mode) {
+        if (channelIds == null || channelIds.isBlank()) {
+            throw new IllegalArgumentException("channelIds cannot be empty");
+        }
+        String m = mode == null ? "" : mode.trim().toLowerCase();
+        if (!m.equals(DmInboxService.MODE_FAST) && !m.equals(DmInboxService.MODE_BATCHED) && !m.equals("off")) {
+            throw new IllegalArgumentException("mode must be fast, batched or off");
+        }
+        List<String> ids = new ArrayList<>();
+        List<String> lines = new ArrayList<>();
+        for (String id : csv(channelIds)) {
+            GuildChannel channel;
+            try {
+                channel = jda.getGuildChannelById(id);
+            } catch (Exception ex) {
+                channel = null;
+            }
+            if (channel == null) {
+                if (m.equals("off") && inbox.watchMode(id) != null) {
+                    ids.add(id); // a deleted channel can still be removed from the list
+                    lines.add("- " + id + " (channel no longer exists): off");
+                    continue;
+                }
+                throw new IllegalArgumentException("Channel not found by channelId: " + id + " (nothing was changed)");
+            }
+            if (!channel.getType().isMessage()) {
+                throw new IllegalArgumentException("#" + channel.getName() + " is a " + channel.getType().name().toLowerCase()
+                        + " channel and has no messages to watch (nothing was changed)");
+            }
+            ids.add(id);
+            lines.add("- " + channel.getGuild().getName() + " #" + channel.getName() + ": " + m
+                    + (inbox.isRouted(channel.getGuild().getId()) ? "" : " (this server has no agent webhook, so nothing is pushed yet)"));
+        }
+        inbox.setWatch(ids, m.equals("off") ? null : m);
+        return "Updated " + ids.size() + " channel(s):\n" + String.join("\n", lines)
+                + "\nNow watching " + inbox.watchedSnapshot().size() + " channel(s) in total.";
+    }
+
+    @Tool(name = "store_file", description = "Save files to a server's private media channel (the channel whose name ends with announcer-media) so they can be reused later. Give attachmentUrls as comma-separated http(s) URLs; the bot downloads and posts them there with your note. Returns a message link that never expires: pass that link in attachmentUrls of send_message or send_private_message at any time to re-send the stored files (plain Discord file URLs stop working after about a day, a message link does not). Use it for anything worth keeping: flyers, schedules, photos of damage, signed forms.")
+    public String storeFile(@ToolParam(description = "Server to store the files in") String guildId,
+                            @ToolParam(description = "Comma-separated URLs of the files, or a Discord message link to copy that message's files") String attachmentUrls,
+                            @ToolParam(description = "Short label saved with the files so they can be found again, e.g. 'Dec schedule flyer'", required = false) String note) {
+        if (guildId == null || guildId.isBlank()) {
+            throw new IllegalArgumentException("guildId cannot be empty");
+        }
+        Guild guild = jda.getGuildById(guildId.trim());
+        if (guild == null) {
+            throw new IllegalArgumentException("Server not found by guildId");
+        }
+        TextChannel media = mediaChannel(guild);
+        if (media == null) {
+            throw new IllegalArgumentException("No channel ending with '" + mediaSuffix + "' in " + guild.getName());
+        }
+        List<FileUpload> files = attachments.fetch(attachmentUrls);
+        if (files.isEmpty()) {
+            throw new IllegalArgumentException("attachmentUrls must contain at least one file");
+        }
+        Message sent = (note == null || note.isBlank())
+                ? media.sendFiles(files).complete()
+                : media.sendMessage(note).addFiles(files).complete();
+        return "Stored " + files.size() + " file(s) in " + guild.getName() + " #" + media.getName()
+                + ". Reuse them any time by passing this link in attachmentUrls: " + sent.getJumpUrl();
+    }
+
+    // ---- structure events ----
+
+    @Override
+    public void onChannelCreate(ChannelCreateEvent event) {
+        if (!event.isFromGuild() || event.getChannelType().isThread()) {
+            return;
+        }
+        Map<String, Object> f = channelFields(event.getChannel().getId(), event.getChannel().getName(), event.getChannelType());
+        f.put("categoryName", categoryName(event.getChannel()));
+        f.put("isMediaChannel", isMedia(event.getChannel().getName()));
+        f.put("watch", "off");
+        push(event.getGuild(), "channel_created", f);
+    }
+
+    @Override
+    public void onChannelDelete(ChannelDeleteEvent event) {
+        if (!event.isFromGuild() || event.getChannelType().isThread()) {
+            return;
+        }
+        String id = event.getChannel().getId();
+        boolean wasWatched = inbox.watchMode(id) != null;
+        if (wasWatched) {
+            inbox.setWatch(List.of(id), null);
+        }
+        Map<String, Object> f = channelFields(id, event.getChannel().getName(), event.getChannelType());
+        f.put("wasWatched", wasWatched);
+        push(event.getGuild(), "channel_deleted", f);
+    }
+
+    @Override
+    public void onChannelUpdateName(ChannelUpdateNameEvent event) {
+        if (!event.isFromGuild() || event.getChannelType().isThread()) {
+            return;
+        }
+        String id = event.getChannel().getId();
+        Map<String, Object> f = channelFields(id, event.getNewValue(), event.getChannelType());
+        f.put("oldName", event.getOldValue());
+        f.put("categoryName", categoryName(event.getChannel()));
+        String mode = inbox.watchMode(id);
+        f.put("watch", mode == null ? "off" : mode);
+        push(event.getGuild(), "channel_renamed", f);
+    }
+
+    @Override
+    public void onGuildUpdateName(GuildUpdateNameEvent event) {
+        Map<String, Object> f = fields();
+        f.put("guildId", event.getGuild().getId());
+        f.put("oldName", event.getOldName());
+        f.put("newName", event.getNewName());
+        push(event.getGuild(), "server_renamed", f);
+    }
+
+    private static Map<String, Object> channelFields(String id, String name, ChannelType type) {
+        Map<String, Object> f = fields();
+        f.put("channelId", id);
+        f.put("channelName", name);
+        f.put("channelType", type.name().toLowerCase());
+        return f;
+    }
+
+    private static String categoryName(Object channel) {
+        if (channel instanceof ICategorizableChannel c) {
+            Category parent = c.getParentCategory();
+            return parent == null ? null : parent.getName();
+        }
+        return null;
+    }
+
+    // ---- people events ----
+
+    @Override
+    public void onGuildMemberJoin(GuildMemberJoinEvent event) {
+        User user = event.getUser();
+        Map<String, Object> f = fields();
+        f.put("userId", user.getId());
+        f.put("username", user.getName());
+        f.put("displayName", user.getGlobalName() != null ? user.getGlobalName() : user.getName());
+        f.put("isBot", user.isBot());
+        f.put("memberCount", event.getGuild().getMemberCount());
+        push(event.getGuild(), "member_joined", f);
+    }
+
+    @Override
+    public void onGuildMemberRemove(GuildMemberRemoveEvent event) {
+        User user = event.getUser();
+        Member member = event.getMember(); // the cached member, so their nickname and roles are still known
+        Map<String, Object> f = fields();
+        f.put("userId", user.getId());
+        f.put("username", user.getName());
+        f.put("displayName", user.getGlobalName() != null ? user.getGlobalName() : user.getName());
+        f.put("nickname", member == null ? null : member.getNickname());
+        f.put("roles", member == null ? List.of() : member.getRoles().stream().map(Role::getName).toList());
+        f.put("isBot", user.isBot());
+        f.put("memberCount", event.getGuild().getMemberCount());
+        push(event.getGuild(), "member_left", f);
+    }
+
+    // ---- reactions on the bot's own messages ----
+
+    @Override
+    public void onMessageReactionAdd(MessageReactionAddEvent event) {
+        try {
+            long selfId = jda.getSelfUser().getIdLong();
+            if (event.getUserIdLong() == selfId || event.getMessageAuthorIdLong() != selfId) {
+                return; // only other people's reactions, and only on messages the bot wrote
+            }
+            String emoji = event.getEmoji().getName();
+            if (!decisionEmojis.contains(emoji)) {
+                return;
+            }
+            if (event.isFromGuild()) {
+                Member member = event.getMember();
+                if (member == null || member.getUser().isBot() || !isApprover(member)) {
+                    return;
+                }
+                Guild guild = event.getGuild();
+                Map<String, Object> f = reactionFields(emoji, event.getMessageId(), member.getUser(), member);
+                f.put("guildId", guild.getId());
+                f.put("channelId", event.getChannel().getId());
+                f.put("channelName", event.getChannel().getName());
+                withMessageText(event, f, guild.getId());
+            } else {
+                event.retrieveUser().queue(user -> {
+                    String routeGuildId = user.isBot() ? null : inbox.dmRouteGuildId(user);
+                    if (routeGuildId == null) {
+                        return;
+                    }
+                    Guild routed = jda.getGuildById(routeGuildId);
+                    Member member = routed == null ? null : routed.getMember(user);
+                    Map<String, Object> f = reactionFields(emoji, event.getMessageId(), user, member);
+                    f.put("guildId", null);
+                    f.put("channelId", null);
+                    f.put("channelName", null);
+                    withMessageText(event, f, routeGuildId);
+                }, err -> System.err.println("Reaction event: could not resolve the user: " + err.getMessage()));
+            }
+        } catch (Exception ex) {
+            System.err.println("Reaction event failed: " + ex.getMessage());
+        }
+    }
+
+    private Map<String, Object> reactionFields(String emoji, String messageId, User user, Member member) {
+        Map<String, Object> f = fields();
+        f.put("emoji", emoji);
+        f.put("decision", emoji.equals("✅") ? "approved" : emoji.equals("❌") ? "declined" : null);
+        f.put("messageId", messageId);
+        f.put("userId", user.getId());
+        f.put("username", user.getName());
+        String nickname = member == null ? null : member.getNickname();
+        f.put("name", nickname != null && !nickname.isBlank() ? nickname
+                : user.getGlobalName() != null ? user.getGlobalName() : user.getName());
+        f.put("roles", member == null ? List.of() : member.getRoles().stream().map(Role::getName).toList());
+        f.put("isApprover", member != null && isApprover(member));
+        return f;
+    }
+
+    /** Adds the text of the message that was reacted to (so the agent knows what was answered), then pushes. */
+    private void withMessageText(MessageReactionAddEvent event, Map<String, Object> f, String routeGuildId) {
+        event.retrieveMessage().queue(message -> {
+            String text = message.getContentDisplay();
+            f.put("messageText", text.length() > 400 ? text.substring(0, 400) + "..." : text);
+            f.put("messageLink", message.getJumpUrl());
+            inbox.pushEvent(routeGuildId, "reaction_added", f);
+        }, err -> {
+            f.put("messageText", null);
+            inbox.pushEvent(routeGuildId, "reaction_added", f);
+        });
+    }
+
+    private boolean isApprover(Member member) {
+        if (approverIds.contains(member.getId()) || member.isOwner() || member.hasPermission(Permission.ADMINISTRATOR)) {
+            return true;
+        }
+        if (approverRole.isEmpty()) {
+            return false;
+        }
+        for (Role role : member.getRoles()) {
+            if (role.getName().equalsIgnoreCase(approverRole)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void push(Guild guild, String type, Map<String, Object> f) {
+        try {
+            inbox.pushEvent(guild.getId(), type, f);
+        } catch (Exception ex) {
+            System.err.println("Could not push " + type + " for " + guild.getName() + ": " + ex.getMessage());
+        }
+    }
+}

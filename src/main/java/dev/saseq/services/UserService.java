@@ -167,7 +167,7 @@ public class UserService {
      * @param message The content of the private message.
      * @return A confirmation message with a link to the sent message.
      */
-    @Tool(name = "send_private_message", description = "Send a private message to a specific user, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A file that only exists in your workspace must be uploaded somewhere with a URL first.")
+    @Tool(name = "send_private_message", description = "Send a private message to a specific user, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. A file that only exists in your workspace must be uploaded somewhere with a URL first. If the DM only needs acknowledging, use add_reaction with userId instead of sending a reply.")
     public String sendPrivateMessage(@ToolParam(description = "Discord user ID") String userId,
                                      @ToolParam(description = "Message content (may be empty when attachments are given)", required = false) String message,
                                      @ToolParam(description = "Comma-separated URLs of files to attach", required = false) String attachmentUrls) {
