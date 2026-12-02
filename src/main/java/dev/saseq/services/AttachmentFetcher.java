@@ -1,5 +1,8 @@
 package dev.saseq.services;
 
+import net.dv8tion.jda.api.JDA;
+import net.dv8tion.jda.api.entities.Message;
+import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel;
 import net.dv8tion.jda.api.utils.FileUpload;
 import org.springframework.stereotype.Component;
 
@@ -10,6 +13,8 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Downloads files from URLs so the send tools can attach them to Discord messages. Discord
@@ -17,12 +22,25 @@ import java.util.List;
  * a non-boosted server is 10 MB). Discord CDN links, Google Drive share links and any public
  * HTTP(S) URL work; a file that only exists inside an agent's workspace has to be put somewhere
  * with a URL first.
+ *
+ * A Discord message link (https://discord.com/channels/server/channel/message) is also accepted:
+ * it stands for every file attached to that message, fetched fresh each time. Plain Discord file
+ * URLs are signed and stop working after about a day; a message link keeps working for as long as
+ * the message exists, which is what makes the media channels usable as long-term storage.
  */
 @Component
 public class AttachmentFetcher {
 
     private static final int MAX_FILES = 10;
     private static final long MAX_BYTES = 8L * 1024 * 1024;
+    private static final Pattern MESSAGE_LINK = Pattern.compile(
+            "^https?://(?:\\w+\\.)?discord(?:app)?\\.com/channels/(?:\\d+|@me)/(\\d+)/(\\d+)/?$");
+
+    private final JDA jda;
+
+    public AttachmentFetcher(JDA jda) {
+        this.jda = jda;
+    }
 
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -38,7 +56,13 @@ public class AttachmentFetcher {
         String[] parts = urls.split("[,\\n]");
         List<String> list = new ArrayList<>();
         for (String p : parts) {
-            if (!p.isBlank()) {
+            if (p.isBlank()) {
+                continue;
+            }
+            Matcher link = MESSAGE_LINK.matcher(p.trim());
+            if (link.matches()) {
+                list.addAll(filesOfMessage(link.group(1), link.group(2), p.trim()));
+            } else {
                 list.add(p.trim());
             }
         }
@@ -49,6 +73,28 @@ public class AttachmentFetcher {
             uploads.add(download(url));
         }
         return uploads;
+    }
+
+    /** Fresh download URLs of every file attached to the linked message. */
+    private List<String> filesOfMessage(String channelId, String messageId, String link) {
+        MessageChannel channel = jda.getChannelById(MessageChannel.class, channelId);
+        if (channel == null) {
+            channel = jda.getPrivateChannelById(channelId);
+        }
+        if (channel == null) {
+            throw new IllegalArgumentException("The bot cannot see the channel of this message link: " + link);
+        }
+        Message message;
+        try {
+            message = channel.retrieveMessageById(messageId).complete();
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("Could not open the message behind " + link + ": " + ex.getMessage());
+        }
+        List<String> urls = message.getAttachments().stream().map(Message.Attachment::getUrl).toList();
+        if (urls.isEmpty()) {
+            throw new IllegalArgumentException("That message has no files attached: " + link);
+        }
+        return urls;
     }
 
     private FileUpload download(String url) {
