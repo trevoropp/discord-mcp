@@ -12,21 +12,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class WebhookWakeFilterTest {
 
     @Test
-    void memberJoinAndLeaveAreSuppressed() {
-        assertTrue(WebhookWakeFilter.suppressDirectoryEvent("member_joined"));
-        assertTrue(WebhookWakeFilter.suppressDirectoryEvent("member_left"));
-    }
-
-    @Test
-    void reactionAndStructureEventsStillWake() {
-        assertFalse(WebhookWakeFilter.suppressDirectoryEvent("reaction_added"));
-        assertFalse(WebhookWakeFilter.suppressDirectoryEvent("channel_created"));
-        assertFalse(WebhookWakeFilter.suppressDirectoryEvent("channel_renamed"));
-        assertFalse(WebhookWakeFilter.suppressDirectoryEvent("channel_deleted"));
-        assertFalse(WebhookWakeFilter.suppressDirectoryEvent("server_renamed"));
-    }
-
-    @Test
     void duplicateOriginalIsClaimedOnlyOnceUntilReleased() {
         WebhookWakeFilter filter = new WebhookWakeFilter(null);
         assertTrue(filter.claimOriginal("msg-1"));

@@ -22,16 +22,16 @@ import java.util.concurrent.ConcurrentHashMap;
  * or was accepted by the agent webhook (HTTP 2xx).</li>
  * <li>A {@code message_edited} update whose text and attachments are exactly the same as the
  * last version this process forwarded, which is what Discord sends for embed unfurls and pins.</li>
- * <li>Directory events {@code member_joined} and {@code member_left}.</li>
  * </ul>
  *
  * Not skipped, because dropping them could hide real work:
  * <ul>
  * <li>{@code reaction_added} on the bot's own messages: those wakes carry an approve/decline
  * decision from an approver.</li>
+ * <li>{@code member_joined} and {@code member_left}: kept, but held until the next real push.</li>
  * <li>Any edit whose previous text or attachments are unknown, or that actually changed.</li>
  * <li>Short replies, thanks, "ok", and emoji-only channel messages.</li>
- * <li>DMs, watched-channel messages, @mentions, and urgent keywords.</li>
+ * <li>DMs, watched-channel messages, @mentions, replies to the bot, and urgent keywords.</li>
  * </ul>
  */
 public final class WebhookWakeFilter {
@@ -57,11 +57,6 @@ public final class WebhookWakeFilter {
     public WebhookWakeFilter(Path deliveredFile) {
         this.deliveredFile = deliveredFile;
         load();
-    }
-
-    /** {@code member_joined} and {@code member_left} never need an agent decision. */
-    public static boolean suppressDirectoryEvent(String type) {
-        return "member_joined".equals(type) || "member_left".equals(type);
     }
 
     /**
