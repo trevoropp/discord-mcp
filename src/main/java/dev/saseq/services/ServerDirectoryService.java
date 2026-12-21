@@ -173,15 +173,16 @@ public class ServerDirectoryService extends ListenerAdapter {
         return out.toString();
     }
 
-    @Tool(name = "set_channel_watch", description = "Add, change or remove watched channels. In a watched channel every human message is pushed to that server's agent webhook with no @mention needed (threads follow their parent channel). Ordinary watched-channel messages are held until the channel has been quiet for about 2 minutes (5 minutes at most) and then pushed as one event, including channels whose saved mode is still fast. mode=fast and mode=batched are still stored and shown by list_servers. mode=off stops watching. The setting is saved and survives restarts. @mentions, replies to the bot, and urgent keywords always push at once from any channel, watched or not. Use list_servers to see current settings.")
+    @Tool(name = "set_channel_watch", description = "Add, change or remove watched channels. In a watched channel every human message reaches that server's agent with no @mention needed (threads follow their parent channel). mode=fast pushes each sender's messages after a short hold, for channels where a reply is time-sensitive (attendance, shift swaps, delivery issues). mode=batched waits until the channel has been quiet for about 2 minutes (5 minutes at most) and pushes the whole exchange as one event. mode=slow is for channels that are mostly people talking to each other: it waits for 10 quiet minutes (30 at most), but a message that looks addressed to the bot (a question, a request, the bot's name) goes out at once together with what was held. mode=off stops watching. The setting is saved and survives restarts. @mentions, replies to the bot and urgent keywords always push at once from any channel, watched or not. Use list_servers to see current settings and get_push_stats to see what each channel costs.")
     public String setChannelWatch(@ToolParam(description = "Comma-separated channel IDs") String channelIds,
-                                  @ToolParam(description = "fast, batched or off") String mode) {
+                                  @ToolParam(description = "fast, batched, slow or off") String mode) {
         if (channelIds == null || channelIds.isBlank()) {
             throw new IllegalArgumentException("channelIds cannot be empty");
         }
         String m = mode == null ? "" : mode.trim().toLowerCase();
-        if (!m.equals(DmInboxService.MODE_FAST) && !m.equals(DmInboxService.MODE_BATCHED) && !m.equals("off")) {
-            throw new IllegalArgumentException("mode must be fast, batched or off");
+        if (!m.equals(DmInboxService.MODE_FAST) && !m.equals(DmInboxService.MODE_BATCHED)
+                && !m.equals(DmInboxService.MODE_SLOW) && !m.equals("off")) {
+            throw new IllegalArgumentException("mode must be fast, batched, slow or off");
         }
         List<String> ids = new ArrayList<>();
         List<String> lines = new ArrayList<>();
