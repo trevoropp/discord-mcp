@@ -15,8 +15,6 @@ import net.dv8tion.jda.api.entities.channel.middleman.GuildChannel;
 import net.dv8tion.jda.api.events.channel.ChannelCreateEvent;
 import net.dv8tion.jda.api.events.channel.ChannelDeleteEvent;
 import net.dv8tion.jda.api.events.channel.update.ChannelUpdateNameEvent;
-import net.dv8tion.jda.api.events.guild.member.GuildMemberJoinEvent;
-import net.dv8tion.jda.api.events.guild.member.GuildMemberRemoveEvent;
 import net.dv8tion.jda.api.events.guild.update.GuildUpdateNameEvent;
 import net.dv8tion.jda.api.events.message.react.MessageReactionAddEvent;
 import net.dv8tion.jda.api.hooks.ListenerAdapter;
@@ -43,10 +41,12 @@ import java.util.Set;
  * files in the server's private media channel (the channel whose name ends with
  * {@code MEDIA_CHANNEL_SUFFIX}, default {@code announcer-media}).
  *
- * It also pushes structure and people events to the server's agent webhook: {@code channel_created},
- * {@code channel_renamed}, {@code channel_deleted}, {@code server_renamed}, {@code member_joined},
- * {@code member_left}, and {@code reaction_added} when someone answers one of the bot's own
- * messages with a decision emoji ({@code WEBHOOK_REACTION_EMOJIS}, default check mark and cross).
+ * It also pushes structure events to the server's agent webhook: {@code channel_created},
+ * {@code channel_renamed}, {@code channel_deleted}, and {@code server_renamed}. Member join and
+ * leave events are not pushed: they cannot need an agent decision, and {@code find_member} still
+ * looks people up live. {@code reaction_added} is still pushed when someone answers one of the
+ * bot's own messages with a decision emoji ({@code WEBHOOK_REACTION_EMOJIS}, default check mark
+ * and cross), because that reaction is an approve/decline.
  * In a server channel only approvers count: anyone listed in {@code WEBHOOK_APPROVER_IDS}, anyone
  * holding the role named by {@code WEBHOOK_APPROVER_ROLE} (default "Full Access"), administrators
  * and the owner. In a DM the person the bot wrote to always counts.
@@ -87,7 +87,7 @@ public class ServerDirectoryService extends ListenerAdapter {
         List<String> emojis = csv(reactionEmojis);
         decisionEmojis.addAll(emojis.isEmpty() ? List.of("✅", "❌") : emojis);
         jda.addEventListener(this);
-        System.out.println("Server directory: change, member and reaction events on; media channels end with '"
+        System.out.println("Server directory: change and reaction events on; member join/leave wakes off; media channels end with '"
                 + this.mediaSuffix + "'; " + approverIds.size() + " approver ID(s) plus role '" + this.approverRole + "'");
     }
 
@@ -404,34 +404,8 @@ public class ServerDirectoryService extends ListenerAdapter {
         return null;
     }
 
-    // ---- people events ----
-
-    @Override
-    public void onGuildMemberJoin(GuildMemberJoinEvent event) {
-        User user = event.getUser();
-        Map<String, Object> f = fields();
-        f.put("userId", user.getId());
-        f.put("username", user.getName());
-        f.put("displayName", user.getGlobalName() != null ? user.getGlobalName() : user.getName());
-        f.put("isBot", user.isBot());
-        f.put("memberCount", event.getGuild().getMemberCount());
-        push(event.getGuild(), "member_joined", f);
-    }
-
-    @Override
-    public void onGuildMemberRemove(GuildMemberRemoveEvent event) {
-        User user = event.getUser();
-        Member member = event.getMember(); // the cached member, so their nickname and roles are still known
-        Map<String, Object> f = fields();
-        f.put("userId", user.getId());
-        f.put("username", user.getName());
-        f.put("displayName", user.getGlobalName() != null ? user.getGlobalName() : user.getName());
-        f.put("nickname", member == null ? null : member.getNickname());
-        f.put("roles", member == null ? List.of() : member.getRoles().stream().map(Role::getName).toList());
-        f.put("isBot", user.isBot());
-        f.put("memberCount", event.getGuild().getMemberCount());
-        push(event.getGuild(), "member_left", f);
-    }
+    // Member join and leave are intentionally not pushed: they cannot need an agent decision.
+    // Lookups still use the live member cache through find_member and list_role_members.
 
     // ---- reactions on the bot's own messages ----
 

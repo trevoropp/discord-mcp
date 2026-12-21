@@ -332,7 +332,9 @@ Remote MCP Connector:
 >
 > **Urgent keywords.** A message containing any word in `WEBHOOK_URGENT_KEYWORDS` (comma-separated, whole words; a safety-oriented default list is built in; `off` disables) is pushed at once from any channel or DM, watched or not, with `urgent:true` and `matchedKeyword`.
 >
-> **Other events.** `channel_created`, `channel_renamed`, `channel_deleted`, `server_renamed`, `member_joined`, `member_left`, and `reaction_added` when someone reacts to one of the bot's own messages with an emoji in `WEBHOOK_REACTION_EMOJIS` (default ✅ and ❌; payload has `decision`: `approved`/`declined`). In server channels only approvers count: `WEBHOOK_APPROVER_IDS`, holders of the role named by `WEBHOOK_APPROVER_ROLE` (default `Full Access`), administrators and the owner. In DMs the person the bot wrote to counts.
+> **Other events.** `channel_created`, `channel_renamed`, `channel_deleted`, `server_renamed`, and `reaction_added` when someone reacts to one of the bot's own messages with an emoji in `WEBHOOK_REACTION_EMOJIS` (default ✅ and ❌; payload has `decision`: `approved`/`declined`). In server channels only approvers count: `WEBHOOK_APPROVER_IDS`, holders of the role named by `WEBHOOK_APPROVER_ROLE` (default `Full Access`), administrators and the owner. In DMs the person the bot wrote to counts. `member_joined` and `member_left` are not pushed.
+>
+> **Wake filtering.** A duplicate Discord delivery of a message that is already queued or was accepted by the agent webhook (HTTP 2xx) is not pushed again. When `INBOX_FILE` is set, those handled message IDs are saved next to the inbox as `delivered-message-ids.txt`. An edit is skipped only when the text and attachments are exactly the same as the last version this process forwarded (Discord embed unfurls and pins look like this). Any edit that changes the text or attachments, or whose previous version is unknown, is still pushed as `message_edited`. Short replies, thanks, `ok`, and emoji-only messages are still pushed.
 >
 > **Failure alert.** After 3 failed pushes in a row to one server's webhook, the bot DMs `WEBHOOK_ALERT_USER_ID` (at most once an hour per server).
 >
