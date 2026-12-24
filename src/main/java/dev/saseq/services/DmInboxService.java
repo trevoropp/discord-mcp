@@ -147,6 +147,9 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
     private final Path inboxFile;
     private final WebhookWakeFilter wakeFilter;
     private final HeldMemberEvents heldMemberEvents = new HeldMemberEvents();
+    /** People who are DMed at once about a message with a safety keyword. */
+    private final List<String> urgentNotifyIds;
+    private final Map<String, Long> lastEscalation = new java.util.concurrent.ConcurrentHashMap<>();
     private final long slowQuietMillis;
     private final long slowMaxMillis;
     private final boolean ackFilter;
@@ -206,6 +209,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                           @Value("${WEBHOOK_SLOW_QUIET_SECONDS:600}") String slowQuietSeconds,
                           @Value("${WEBHOOK_SLOW_MAX_SECONDS:1800}") String slowMaxSeconds,
                           @Value("${WEBHOOK_ACK_FILTER:on}") String ackFilterSetting,
+                          @Value("${URGENT_NOTIFY_USER_IDS:}") String urgentNotifySetting,
                           @Value("${WEBHOOK_URGENT_KEYWORDS:}") String urgentKeywords,
                           @Value("${WEBHOOK_ALERT_USER_ID:}") String alertUserId,
                           @Value("${WATCH_FILE:}") String watchFilePath,
@@ -222,6 +226,10 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         this.slowQuietMillis = seconds(slowQuietSeconds, 600, "WEBHOOK_SLOW_QUIET_SECONDS");
         this.slowMaxMillis = Math.max(this.slowQuietMillis, seconds(slowMaxSeconds, 1800, "WEBHOOK_SLOW_MAX_SECONDS"));
         this.ackFilter = ackFilterSetting == null || !ackFilterSetting.trim().equalsIgnoreCase("off");
+        String notify = urgentNotifySetting == null ? "" : urgentNotifySetting.trim();
+        this.urgentNotifyIds = notify.equalsIgnoreCase("off") ? List.of()
+                : !notify.isEmpty() ? splitIds(notify)
+                : (alertUserId == null || alertUserId.isBlank()) ? List.of() : List.of(alertUserId.trim());
         this.statsFile = this.inboxFile == null ? null : this.inboxFile.resolveSibling("push-stats.txt");
         loadStats();
         scheduler.scheduleAtFixedRate(this::saveStats, 5, 5, TimeUnit.MINUTES);
@@ -331,6 +339,60 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
     }
 
     /** The urgent keyword found in this text, or null. */
+    /** The urgent keyword found in this text, or null; for other services that report on safety hits. */
+    public String urgentKeywordOf(String text) {
+        return urgentKeyword(text);
+    }
+
+    /** How many times a counted event of this type happened in a server over the last days (today included). */
+    public int statCount(String guildId, String type, int days) {
+        String from = java.time.LocalDate.now(compact.zone()).minusDays(Math.max(1, days) - 1L).toString();
+        int total = 0;
+        for (Map.Entry<String, Integer> e : pushStats.entrySet()) {
+            String[] f = e.getKey().split("\t");
+            if (f.length == 4 && f[0].compareTo(from) >= 0 && f[1].equals(guildId) && f[3].equals(type)) {
+                total += e.getValue();
+            }
+        }
+        return total;
+    }
+
+    /**
+     * Tells people directly about a message with a safety keyword, in addition to waking the
+     * agent, so a human hears about it even if the agent is slow or down. Recipients are
+     * {@code URGENT_NOTIFY_USER_IDS} (default: the alert user); "off" disables it. One notice per
+     * channel or DM every ten minutes at most, and never to the person who wrote the message.
+     */
+    private void escalate(String key, String where, Message message, InboxEntry entry, String keyword, String guildId) {
+        try {
+            count(guildId, message.isFromGuild() ? message.getChannel().getName() : "DM", "urgent");
+            if (urgentNotifyIds.isEmpty()) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            Long last = lastEscalation.get(key);
+            if (last != null && now - last < 10L * 60 * 1000) {
+                return;
+            }
+            lastEscalation.put(key, now);
+            String text = entry.content().length() > 300 ? entry.content().substring(0, 300) + "..." : entry.content();
+            String notice = "\u26A0\uFE0F Possible safety issue (matched \"" + keyword + "\") in **" + where + "** from **"
+                    + entry.displayName() + "**:\n> " + text.replace("\n", "\n> ") + "\n" + message.getJumpUrl()
+                    + "\nThe agent was woken as well. This notice comes straight from the bot.";
+            for (String id : urgentNotifyIds) {
+                if (id.equals(entry.userId())) {
+                    continue;
+                }
+                jda.retrieveUserById(id)
+                        .flatMap(User::openPrivateChannel)
+                        .flatMap(channel -> channel.sendMessage(notice))
+                        .queue(null, err -> System.err.println("Urgent notice to " + id + " could not be sent: " + err.getMessage()));
+            }
+        } catch (Exception ex) {
+            System.err.println("Urgent notice failed: " + ex.getMessage());
+        }
+    }
+
     private String urgentKeyword(String text) {
         if (urgentPattern == null || text == null || text.isBlank()) {
             return null;
@@ -491,7 +553,11 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                 return; // duplicate delivery of a DM already queued or handled
             }
             wakeFilter.remember(entry.messageId(), entry.content(), entry.attachmentUrls());
-            queueDm("dm_received", author, entry, urgentKeyword(entry.content()));
+            String dmKeyword = urgentKeyword(entry.content());
+            if (dmKeyword != null) {
+                escalate("u:" + author.getId(), "a DM to the bot", message, entry, dmKeyword, dmRouteGuildId(author));
+            }
+            queueDm("dm_received", author, entry, dmKeyword);
             return;
         }
 
@@ -503,6 +569,10 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         boolean replyToBot = repliesToBot(message);
         String keyword = urgentKeyword(entry.content());
         boolean urgent = keyword != null;
+        if (urgent) {
+            escalate("c:" + message.getChannel().getId(), message.getGuild().getName() + " #" + message.getChannel().getName(),
+                    message, entry, keyword, message.getGuild().getId());
+        }
         if (!WakePolicy.shouldForwardChannelMessage(mode != null, mention, replyToBot, urgent)) {
             return;
         }

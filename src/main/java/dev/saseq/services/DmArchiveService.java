@@ -295,6 +295,76 @@ public class DmArchiveService extends ListenerAdapter {
         return out;
     }
 
+    /** The text of the first DM this person sent after the given message ID, or null when they have not written since. */
+    public String firstIncomingAfter(String userId, long afterId) {
+        for (Rec r : records.tailMap(afterId, false).values()) {
+            if (!r.fromBot() && r.userId().equals(userId)) {
+                return r.content().isBlank() ? "(attachment)" : r.content();
+            }
+        }
+        return null;
+    }
+
+    /** True when this person has sent the bot a DM since the given time. */
+    public boolean hasIncomingSince(String userId, OffsetDateTime since) {
+        for (Rec r : records.descendingMap().values()) {
+            if (r.at().isBefore(since)) {
+                return false;
+            }
+            if (!r.fromBot() && r.userId().equals(userId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * DM conversations whose latest message is from the person, not the bot: sent between
+     * {@code since} and {@code olderThan}, so something may still be waiting on an answer.
+     * Each entry is {userId, display name, time, text}. With a guild, only its members.
+     */
+    public List<String[]> waitingDms(OffsetDateTime since, OffsetDateTime olderThan, Guild guild) {
+        Map<String, Rec> latest = new LinkedHashMap<>();
+        for (Rec r : records.descendingMap().values()) {
+            if (r.at().isBefore(since)) {
+                break;
+            }
+            latest.putIfAbsent(r.userId(), r);
+        }
+        List<String[]> out = new ArrayList<>();
+        for (Rec r : latest.values()) {
+            if (r.fromBot() || r.at().isAfter(olderThan)) {
+                continue;
+            }
+            if (guild != null && guild.getMemberById(r.userId()) == null) {
+                continue;
+            }
+            out.add(new String[] {r.userId(), r.displayName(), compact.time(r.at()),
+                    r.content().isBlank() ? "(attachment)" : r.content()});
+        }
+        return out;
+    }
+
+    /** {DMs received, DMs sent} since the given time; with a guild, only conversations with its members. */
+    public int[] counts(OffsetDateTime since, Guild guild) {
+        int in = 0;
+        int outgoing = 0;
+        for (Rec r : records.descendingMap().values()) {
+            if (r.at().isBefore(since)) {
+                break;
+            }
+            if (guild != null && guild.getMemberById(r.userId()) == null) {
+                continue;
+            }
+            if (r.fromBot()) {
+                outgoing++;
+            } else {
+                in++;
+            }
+        }
+        return new int[] {in, outgoing};
+    }
+
     /** The person's nicknames across servers, lower-cased and joined, so a name filter also finds "Madi Zubatch". */
     private String nicknames(String userId) {
         StringBuilder sb = new StringBuilder();

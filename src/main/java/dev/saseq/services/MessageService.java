@@ -606,7 +606,7 @@ public class MessageService {
      * exactly one person or role has it; anything already in mention form, and @everyone and
      * @here, are left as written.
      */
-    private String resolveMentions(MessageChannel channel, String text) {
+    public String resolveMentions(MessageChannel channel, String text) {
         Guild guild = guildOf(channel);
         if (guild == null || text == null || (text.indexOf('@') < 0 && text.indexOf('#') < 0)) {
             return text;

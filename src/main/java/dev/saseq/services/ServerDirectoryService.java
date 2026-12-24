@@ -508,7 +508,7 @@ public class ServerDirectoryService extends ListenerAdapter {
         });
     }
 
-    private boolean isApprover(Member member) {
+    public boolean isApprover(Member member) {
         if (approverIds.contains(member.getId()) || member.isOwner() || member.hasPermission(Permission.ADMINISTRATOR)) {
             return true;
         }

@@ -1,7 +1,12 @@
 package dev.saseq.configs;
 
 import dev.saseq.services.ChannelArchiveService;
+import dev.saseq.services.CampaignService;
 import dev.saseq.services.DiscordService;
+import dev.saseq.services.InsightsService;
+import dev.saseq.services.InteractionService;
+import dev.saseq.services.RosterService;
+import dev.saseq.services.SchedulerService;
 import dev.saseq.services.FileToolsService;
 import dev.saseq.services.ReadingToolsService;
 import dev.saseq.services.TypingService;
@@ -64,6 +69,11 @@ public class DiscordMcpConfig {
                                              FileToolsService fileToolsService,
                                              TypingService typingService,
                                              PersonActionsService personActionsService,
+                                             InteractionService interactionService,
+                                             SchedulerService schedulerService,
+                                             RosterService rosterService,
+                                             CampaignService campaignService,
+                                             InsightsService insightsService,
                                              ToolUsageStats toolUsageStats) {
         ToolCallbackProvider provider = MethodToolCallbackProvider.builder().toolObjects(
                 discordService,
@@ -77,6 +87,11 @@ public class DiscordMcpConfig {
                 fileToolsService,
                 typingService,
                 personActionsService,
+                interactionService,
+                schedulerService,
+                rosterService,
+                campaignService,
+                insightsService,
                 userService,
                 channelService,
                 categoryService,
