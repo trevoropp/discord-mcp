@@ -218,6 +218,8 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
     private final long previousAliveAt;
     /** user ID -> their DM channel ID, so a reply or reaction by the bot there can be matched to a DM wake. */
     private final Map<String, String> dmChannelIds = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Where that map is kept between restarts, one "userId, channelId" pair per line; a later line wins. */
+    private final Path dmChannelFile;
     /** Messages that arrived while the bot was restarting and are being delivered after the fact. */
     private final Set<String> lateIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** (guildId, how many) -> latest journal notes; set by the reading tools. */
@@ -289,6 +291,8 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         this.settings = new WakeSettings(this.inboxFile == null ? null : this.inboxFile.resolveSibling("wake-options.txt"), compact.zone());
         this.digest = new WakeDigest(this.inboxFile == null ? null : this.inboxFile.resolveSibling("wake-digest.txt"));
         this.contacts = new ContactLedger(this.inboxFile == null ? null : this.inboxFile.resolveSibling("dm-contacts.txt"));
+        this.dmChannelFile = this.inboxFile == null ? null : this.inboxFile.resolveSibling("dm-channels.txt");
+        loadDmChannels();
         this.seqFile = this.inboxFile == null ? null : this.inboxFile.resolveSibling("wake-seq.txt");
         loadSeq();
         this.heartbeatFile = this.inboxFile == null ? null : this.inboxFile.resolveSibling("heartbeat.txt");
@@ -646,7 +650,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         rememberReply(message);
 
         if (message.getChannelType() == ChannelType.PRIVATE) {
-            dmChannelIds.put(author.getId(), message.getChannel().getId());
+            rememberDmChannel(author.getId(), message.getChannel().getId());
             synchronized (inbox) {
                 boolean alreadyInInbox = false;
                 for (InboxEntry e : inbox) {
@@ -903,12 +907,17 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             boolean asks = asksSomething(message.getContentRaw()) || !message.getComponents().isEmpty();
             long at = message.getTimeCreated().toInstant().toEpochMilli();
             var channel = message.getChannel().asPrivateChannel();
+            String channelId = channel.getId();
             User to = channel.getUser();
             if (to != null) {
+                rememberDmChannel(to.getId(), channelId);
                 contacts.noteOutgoing(to.getId(), at, contacts.isReply(to.getId(), at), asks);
             } else {
                 channel.retrieveUser().queue(
-                        u -> contacts.noteOutgoing(u.getId(), at, contacts.isReply(u.getId(), at), asks),
+                        u -> {
+                            rememberDmChannel(u.getId(), channelId);
+                            contacts.noteOutgoing(u.getId(), at, contacts.isReply(u.getId(), at), asks);
+                        },
                         err -> { });
             }
         } catch (Exception ex) {
@@ -949,7 +958,47 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         return contacts;
     }
 
-    /** The user whose DM channel this is, when a DM from them has been seen since the bot started; otherwise null. */
+    /**
+     * Notes which DM channel belongs to which person, from any DM either way, and keeps it on
+     * disk: the channel ID shows up in every DM's message link, and callers mistake it for a
+     * server channel, so the bot must be able to say whose DM it is even after a restart.
+     */
+    private void rememberDmChannel(String userId, String channelId) {
+        if (userId == null || channelId == null || channelId.equals(dmChannelIds.put(userId, channelId)) || dmChannelFile == null) {
+            return;
+        }
+        try {
+            Files.write(dmChannelFile, List.of(userId + "\t" + channelId), StandardCharsets.UTF_8,
+                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+        } catch (Exception ex) {
+            // only a convenience for error messages and wake outcomes
+        }
+    }
+
+    private void loadDmChannels() {
+        if (dmChannelFile == null || !Files.exists(dmChannelFile)) {
+            return;
+        }
+        try {
+            List<String> lines = Files.readAllLines(dmChannelFile, StandardCharsets.UTF_8);
+            for (String line : lines) {
+                String[] f = line.split("\t");
+                if (f.length == 2) {
+                    dmChannelIds.put(f[0], f[1]);
+                }
+            }
+            if (lines.size() > dmChannelIds.size() * 2 + 100) {
+                // repeated pairs piled up: write the map back once
+                List<String> compacted = new ArrayList<>();
+                dmChannelIds.forEach((user, channel) -> compacted.add(user + "\t" + channel));
+                Files.write(dmChannelFile, compacted, StandardCharsets.UTF_8);
+            }
+        } catch (Exception ex) {
+            System.err.println("Could not load DM channels from " + dmChannelFile + ": " + ex.getMessage());
+        }
+    }
+
+    /** The user whose DM channel this is, when a DM with them has ever been seen; otherwise null. */
     public String userOfDmChannel(String channelId) {
         for (Map.Entry<String, String> e : dmChannelIds.entrySet()) {
             if (e.getValue().equals(channelId)) {
