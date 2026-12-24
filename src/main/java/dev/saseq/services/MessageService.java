@@ -35,6 +35,31 @@ public class MessageService {
     private final AttachmentFetcher attachments;
     private final DmInboxService dmInbox;
 
+    /** on = read tools default to the slim format (file names, shortened older bot posts). */
+    @Value("${READ_SLIM:off}")
+    private String readSlimSetting;
+
+    /** Size limit of one read result in characters; 0 turns the limit off. */
+    @Value("${READ_MAX_CHARS:60000}")
+    private String readMaxCharsSetting;
+
+    private boolean slimWanted(String slim) {
+        if (isProvided(slim)) {
+            return "true".equalsIgnoreCase(slim.trim());
+        }
+        return readSlimSetting != null && readSlimSetting.trim().equalsIgnoreCase("on");
+    }
+
+    private int charLimit(String maxChars) {
+        String raw = isProvided(maxChars) ? maxChars : readMaxCharsSetting;
+        try {
+            int n = Integer.parseInt(raw.trim());
+            return n <= 0 ? 0 : Math.max(2000, Math.min(400_000, n));
+        } catch (Exception ex) {
+            return 60_000;
+        }
+    }
+
     public MessageService(JDA jda, CompactFormatter compact, AttachmentFetcher attachments, DmInboxService dmInbox) {
         this.jda = jda;
         this.compact = compact;
@@ -71,10 +96,11 @@ public class MessageService {
      * @param message   The content of the message to be sent.
      * @return A confirmation message with a link to the sent message.
      */
-    @Tool(name = "send_message", description = "Send a message to a specific channel, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. A file that only exists in your workspace must be uploaded somewhere with a URL first. If a message only needs acknowledging, use add_reaction instead of sending a reply.")
+    @Tool(name = "send_message", description = "Send a message to a specific channel, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. To attach a file from your own workspace, send it to the bot first with: curl -sT ./file.png <bot address>/files/file.png (the bot address is this MCP endpoint without /mcp), then pass the upload:... value it answers with. Give replyToMessageId to answer a specific message the way a person uses Reply, so it is clear what you are answering. If a message only needs acknowledging, use add_reaction instead of sending a reply.")
     public String sendMessage(@ToolParam(description = "Discord channel ID") String channelId,
                               @ToolParam(description = "Message content (may be empty when attachments are given)", required = false) String message,
-                              @ToolParam(description = "Comma-separated URLs of files to attach", required = false) String attachmentUrls) {
+                              @ToolParam(description = "Comma-separated file sources: URLs, Discord message links, or upload:... references", required = false) String attachmentUrls,
+                              @ToolParam(description = "ID of a message in this channel to reply to", required = false) String replyToMessageId) {
         if (channelId == null || channelId.isEmpty()) {
             throw new IllegalArgumentException("channelId cannot be null");
         }
@@ -87,14 +113,18 @@ public class MessageService {
         if (channel == null) {
             throw new IllegalArgumentException("Channel not found by channelId");
         }
-        Message sentMessage;
+        net.dv8tion.jda.api.requests.restaction.MessageCreateAction action;
         if (files.isEmpty()) {
-            sentMessage = channel.sendMessage(message).complete();
+            action = channel.sendMessage(message);
         } else if (message == null || message.isBlank()) {
-            sentMessage = channel.sendFiles(files).complete();
+            action = channel.sendFiles(files);
         } else {
-            sentMessage = channel.sendMessage(message).addFiles(files).complete();
+            action = channel.sendMessage(message).addFiles(files);
         }
+        if (isProvided(replyToMessageId)) {
+            action = action.setMessageReference(replyToMessageId.trim()).failOnInvalidReply(false);
+        }
+        Message sentMessage = action.complete();
         return "Message sent successfully" + (files.isEmpty() ? "" : " with " + files.size() + " attachment(s)")
                 + ". Message link: " + sentMessage.getJumpUrl();
     }
@@ -181,7 +211,9 @@ public class MessageService {
                                @ToolParam(description = "Same as count; accepted for convenience", required = false) String limit,
                                @ToolParam(description = "Only messages sent at or after this time. ISO date or date-time, e.g. 2026-10-07 or 2026-10-07T08:00:00-10:00 (a bare date means 00:00 UTC). Returns the oldest matching messages first.", required = false) String since,
                                @ToolParam(description = "Only messages sent before this time. Same format as since.", required = false) String until,
-                               @ToolParam(description = "true = full detail per message (IDs, user IDs, usernames, mention legend). Default false = compact one-line format.", required = false) String verbose) {
+                               @ToolParam(description = "true = full detail per message (IDs, user IDs, usernames, mention legend). Default false = compact one-line format.", required = false) String verbose,
+                               @ToolParam(description = "true = slim format: files shown by name with the message ID instead of long links (open one with view_attachment), and the bot's own older posts shortened. false = everything.", required = false) String slim,
+                               @ToolParam(description = "Size limit of the reply in characters; older messages are left off past it and the reply says how to get them. 0 = no limit.", required = false) String maxChars) {
         if (channelId == null || channelId.isEmpty()) {
             throw new IllegalArgumentException("channelId cannot be null");
         }
@@ -219,11 +251,80 @@ public class MessageService {
         } else {
             messages = channel.getHistory().retrievePast(max).complete();
         }
+        int limitChars = charLimit(maxChars);
         if (!"true".equalsIgnoreCase(verbose)) {
-            return compact.page(messages);
+            return compact.page(messages, slimWanted(slim), limitChars, jda.getSelfUser().getIdLong());
         }
         List<String> formatedMessages = formatMessages(messages);
+        if (limitChars > 0) {
+            // Keep whole messages from the start of the list until the limit, and say what was left off.
+            List<String> kept = new ArrayList<>();
+            int size = 0;
+            for (String line : formatedMessages) {
+                if (!kept.isEmpty() && size + line.length() > limitChars) {
+                    break;
+                }
+                kept.add(line);
+                size += line.length() + 1;
+            }
+            if (kept.size() < formatedMessages.size()) {
+                return "**Retrieved " + messages.size() + " messages, showing " + kept.size() + ":** \n" + String.join("\n", kept)
+                        + "\n(" + (formatedMessages.size() - kept.size()) + " message(s) left off to stay under " + limitChars
+                        + " characters: ask for fewer with count, or page with before/after)";
+            }
+        }
         return "**Retrieved " + messages.size() + " messages:** \n" + String.join("\n", formatedMessages);
+    }
+
+    @Tool(name = "create_thread", description = "Start a thread, the way a person does to keep one topic out of the main channel. Give channelId and a short name. With messageId the thread hangs off that message (for example one issue report); without it a standalone thread is created in the channel. Optionally post a first message in it. Returns the thread's ID: use it as the channelId to post or read in the thread. Messages in the thread reach the agent the same way as the channel's do.")
+    public String createThread(@ToolParam(description = "Channel ID") String channelId,
+                               @ToolParam(description = "Thread name, up to 100 characters") String name,
+                               @ToolParam(description = "Message to start the thread from", required = false) String messageId,
+                               @ToolParam(description = "First message to post in the thread", required = false) String message) {
+        if (!isProvided(channelId)) {
+            throw new IllegalArgumentException("channelId cannot be empty");
+        }
+        if (!isProvided(name)) {
+            throw new IllegalArgumentException("name cannot be empty");
+        }
+        String title = name.trim().length() > 100 ? name.trim().substring(0, 100) : name.trim();
+        ThreadChannel thread;
+        if (isProvided(messageId)) {
+            MessageChannel channel = getMessageChannelById(channelId.trim());
+            if (channel == null) {
+                throw new IllegalArgumentException("Channel not found by channelId");
+            }
+            thread = channel.retrieveMessageById(messageId.trim()).complete().createThreadChannel(title).complete();
+        } else {
+            TextChannel text = jda.getTextChannelById(channelId.trim());
+            if (text == null) {
+                throw new IllegalArgumentException("A standalone thread needs a text channel; give messageId to start one from a message");
+            }
+            thread = text.createThreadChannel(title).complete();
+        }
+        if (isProvided(message)) {
+            thread.sendMessage(message).complete();
+        }
+        return "Thread \"" + thread.getName() + "\" created. Thread ID (use as channelId): " + thread.getId();
+    }
+
+    @Tool(name = "pin_message", description = "Pin a message so it stays at the top of the channel's pinned list, for things people need to find again (a schedule, a procedure, a phone number). Pass unpin=true to remove a pin.")
+    public String pinMessage(@ToolParam(description = "Channel ID") String channelId,
+                             @ToolParam(description = "Message ID") String messageId,
+                             @ToolParam(description = "true = unpin instead", required = false) String unpin) {
+        if (!isProvided(channelId) || !isProvided(messageId)) {
+            throw new IllegalArgumentException("channelId and messageId are required");
+        }
+        MessageChannel channel = getMessageChannelById(channelId.trim());
+        if (channel == null) {
+            throw new IllegalArgumentException("Channel not found by channelId");
+        }
+        if ("true".equalsIgnoreCase(unpin)) {
+            channel.unpinMessageById(messageId.trim()).complete();
+            return "Message unpinned.";
+        }
+        channel.pinMessageById(messageId.trim()).complete();
+        return "Message pinned.";
     }
 
     /**
@@ -237,7 +338,13 @@ public class MessageService {
                                   @ToolParam(description = "Max messages per channel, 1-100 (default 50)", required = false) String limitPerChannel,
                                   @ToolParam(description = "true = include messages posted by bots (default false)", required = false) String includeBots,
                                   @ToolParam(description = "true = full detail per message (IDs, user IDs, usernames, mention legend). Default false = compact one-line format.", required = false) String verbose,
-                                  @ToolParam(description = "Only this server: every text channel the bot can read in it. Ignored if channelIds is given.", required = false) String guildId) {
+                                  @ToolParam(description = "Only this server: every text channel the bot can read in it. Ignored if channelIds is given.", required = false) String guildId,
+                                  @ToolParam(description = "true = slim format: files by name with the message ID instead of long links, and the bot's own posts shortened. false = everything.", required = false) String slim,
+                                  @ToolParam(description = "Size limit of the reply in characters; channels that do not fit are listed so you can ask for them next. 0 = no limit.", required = false) String maxChars) {
+        boolean slimLines = slimWanted(slim);
+        int limitChars = charLimit(maxChars);
+        long selfId = jda.getSelfUser().getIdLong();
+        List<MessageChannel> deferred = new ArrayList<>();
         Instant sinceTime = parseTime(since, "since");
         boolean full = "true".equalsIgnoreCase(verbose);
         if (sinceTime == null) {
@@ -304,6 +411,10 @@ public class MessageService {
                 skipped++;
                 continue;
             }
+            if (!deferred.isEmpty()) {
+                deferred.add(channel); // already past the size limit: leave the rest for the next call
+                continue;
+            }
             List<Message> messages;
             try {
                 messages = new ArrayList<>(channel.getHistoryAfter(cursor, perChannel).complete().getRetrievedHistory());
@@ -324,16 +435,27 @@ public class MessageService {
                 continue;
             }
             messages.sort((a, b) -> a.getTimeCreated().compareTo(b.getTimeCreated()));
+            String block = full
+                    ? String.join("\n", formatMessages(messages))
+                    : messages.stream().map(m -> compact.line(m, slimLines, slimLines && m.getAuthor().getIdLong() == selfId))
+                            .collect(java.util.stream.Collectors.joining("\n"));
+            if (limitChars > 0 && channelsWithNews > 0 && out.length() + block.length() > limitChars) {
+                deferred.add(channel);
+                continue;
+            }
             channelsWithNews++;
             total += messages.size();
             out.append("\n### ").append(describeChannel(channel))
                     .append(" (").append(messages.size()).append(truncated ? ", truncated" : "")
                     .append(full ? "" : "; newest ID " + messages.get(messages.size() - 1).getId()).append(")\n");
-            if (full) {
-                out.append(String.join("\n", formatMessages(messages))).append("\n");
-            } else {
-                out.append(messages.stream().map(compact::line).collect(java.util.stream.Collectors.joining("\n"))).append("\n");
-            }
+            out.append(block).append("\n");
+        }
+        if (!deferred.isEmpty()) {
+            out.append("\nNot shown, to stay under ").append(limitChars).append(" characters: ")
+               .append(deferred.stream().map(this::describeChannel).collect(java.util.stream.Collectors.joining(", ")))
+               .append(".\nTo read them, call again with the same since and channelIds=")
+               .append(deferred.stream().map(MessageChannel::getId).collect(java.util.stream.Collectors.joining(",")))
+               .append("\n");
         }
         String footer = "\nnextSince: " + sweepStart + "  (pass this as `since` on the next sweep for a gap-free follow-on"
                 + (full ? ")" : "; times " + compact.zone().getId() + ", verbose=true for IDs and usernames)");

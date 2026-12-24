@@ -265,6 +265,36 @@ public class DmArchiveService extends ListenerAdapter {
         return out.toString();
     }
 
+    /**
+     * One person's DM conversation as ready-to-show lines, oldest first, each paired with its
+     * message ID: every DM with an ID above {@code afterId}, or only the latest {@code lastN}
+     * when {@code afterId} is 0. Used by catch_up.
+     */
+    public List<Map.Entry<Long, String>> conversation(String userId, long afterId, int lastN) {
+        String bot = jda.getSelfUser().getName();
+        List<Map.Entry<Long, String>> out = new ArrayList<>();
+        for (Map.Entry<Long, Rec> e : (afterId == 0 ? records : records.tailMap(afterId, false)).entrySet()) {
+            Rec r = e.getValue();
+            if (!r.userId().equals(userId)) {
+                continue;
+            }
+            String text = r.content().isBlank() ? (r.attachments().isEmpty() ? "(no text)" : "") : r.content();
+            StringBuilder sb = new StringBuilder("- ").append(compact.time(r.at())).append("  ")
+                    .append(r.fromBot() ? bot : r.displayName()).append(": ").append(text.replace("\n", "\n    "));
+            for (String a : r.attachments()) {
+                sb.append(" [file: ").append(a).append("]");
+            }
+            if (!r.attachments().isEmpty()) {
+                sb.append(" (id ").append(r.messageId()).append(")");
+            }
+            out.add(Map.entry(e.getKey(), sb.toString()));
+        }
+        if (afterId == 0 && out.size() > lastN) {
+            return new ArrayList<>(out.subList(out.size() - lastN, out.size()));
+        }
+        return out;
+    }
+
     /** The person's nicknames across servers, lower-cased and joined, so a name filter also finds "Madi Zubatch". */
     private String nicknames(String userId) {
         StringBuilder sb = new StringBuilder();

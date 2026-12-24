@@ -336,6 +336,14 @@ Remote MCP Connector:
 >
 > **Failure alert.** After 3 failed pushes in a row to one server's webhook, the bot DMs `WEBHOOK_ALERT_USER_ID` (at most once an hour per server).
 >
+> **Channel archive, search and catch-up.** Every server-channel message is recorded in `CHANNEL_ARCHIVE_FILE` (default next to `INBOX_FILE`); edits replace the stored text and deleted messages are removed. The DM log channels are left out. After a restart the gap is filled from Discord, and `backfill_channel_archive` loads earlier history. `catch_up` keeps one place per reader name in `read-state.txt`, and the journal lives in `journal.txt`, both next to `INBOX_FILE`.
+>
+> **Read size and format.** One `read_messages` or `get_updates_since` result is held under `READ_MAX_CHARS` characters (default 60000, `0` = no limit, or `maxChars` per call); what did not fit is named with the exact call that fetches it. `READ_SLIM=on` (or `slim=true` per call) shows files by name with the message ID instead of their links and shortens the bot's own posts, keeping its three latest on a page whole; the default is off.
+>
+> **Files.** `view_attachment` delivers a picture as MCP image content (`spring.ai.mcp.server.tool-response-mime-type.view_attachment=image/jpeg`). To attach a file from an agent's workspace: `curl -sT ./chart.png https://<bot>/files/chart.png` answers `upload:<id>`, which is accepted wherever `attachmentUrls` is; uploads are kept for `UPLOAD_TTL_MINUTES` (default 120) in `UPLOAD_DIR` (default next to `INBOX_FILE`), 8 MB each.
+>
+> **Typing indicator.** The bot shows typing when someone DMs it, mentions it or replies to it, until it posts or reacts there or `TYPING_MAX_SECONDS` (default 60) pass. `TYPING_INDICATOR=off` disables the automatic behavior.
+>
 > **DM archive and notes.** Every DM in and out is appended to `DM_ARCHIVE_FILE` and person notes are kept in `NOTES_FILE` (both default to files next to `INBOX_FILE`). Notes are scoped to a server or `all`; scoping is a convention for agents, not access control.
 >
 > **File storage.** `store_file` posts files to the server's channel whose name ends with `MEDIA_CHANNEL_SUFFIX` (default `announcer-media`) and returns a message link. A Discord message link is accepted anywhere `attachmentUrls` is, and attaches that message's files fresh, so stored files do not expire the way plain Discord file URLs do.
@@ -352,6 +360,16 @@ Remote MCP Connector:
 - [`get_updates_since`](): All new messages across channels since a time (`sinceMinutes` or `since`), grouped by server and channel; one call for a periodic sweep
 - [`read_messages`](): Read message history from a specific channel (includes attachment metadata, supports `count` 1-100 and optional cursor: `before` or `after` or `around`)
 - [`add_reaction`](): React to a message (server channel or DM) as a lightweight acknowledgement instead of a reply
+- [`search_all`](): Search every channel message and every DM on record by words, person, place and date; `countBy` returns counts instead of messages
+- [`catch_up`](): Only what is new for a named reader since it last looked (a channel, a DM or a whole server); the bot remembers each reader's place
+- [`journal_add`](): Leave a short note of what was read or handled, attached to a channel, a DM or a server
+- [`journal_read`](): Read those notes
+- [`backfill_channel_archive`](): Copy older channel history from Discord into the archive
+- [`view_attachment`](): Returns a posted picture as an image the model can look at (resized JPEG)
+- [`read_attachment_text`](): Returns the contents of a posted text or CSV file
+- [`create_thread`](): Start a thread from a message or in a channel
+- [`pin_message`](): Pin or unpin a message
+- [`send_typing`](): Show the typing indicator while working on something long
 - [`search_dms`](): Search the bot's permanent archive of every DM (both directions) by words, person and date
 - [`backfill_dm_archive`](): Copy older DM conversations from Discord into the archive
 - [`save_person_note`](): Save a lasting note about a person, scoped to a server or shared; notes ride along in pushes as `senderNotes`

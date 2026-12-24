@@ -213,7 +213,7 @@ public class ServerDirectoryService extends ListenerAdapter {
 
     @Tool(name = "store_file", description = "Save files to a server's private media channel (the channel whose name ends with announcer-media) so they can be reused later. Give attachmentUrls as comma-separated http(s) URLs; the bot downloads and posts them there with your note. Returns a message link that never expires: pass that link in attachmentUrls of send_message or send_private_message at any time to re-send the stored files (plain Discord file URLs stop working after about a day, a message link does not). Use it for anything worth keeping: flyers, schedules, photos of damage, signed forms.")
     public String storeFile(@ToolParam(description = "Server to store the files in") String guildId,
-                            @ToolParam(description = "Comma-separated URLs of the files, or a Discord message link to copy that message's files") String attachmentUrls,
+                            @ToolParam(description = "Comma-separated file sources: URLs, a Discord message link to copy that message's files, or upload:... references from the bot's /files endpoint") String attachmentUrls,
                             @ToolParam(description = "Short label saved with the files so they can be found again, e.g. 'Dec schedule flyer'", required = false) String note) {
         if (guildId == null || guildId.isBlank()) {
             throw new IllegalArgumentException("guildId cannot be empty");
