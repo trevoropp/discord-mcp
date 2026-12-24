@@ -518,10 +518,8 @@ public class ServerDirectoryService extends ListenerAdapter {
         }
         for (Guild guild : jda.getGuilds()) {
             try {
+                // Every server's full member list is kept in memory, so a miss means "not a member".
                 Member member = guild.getMemberById(userId.trim());
-                if (member == null) {
-                    member = guild.retrieveMemberById(userId.trim()).complete();
-                }
                 if (member != null && isApprover(member)) {
                     return true;
                 }

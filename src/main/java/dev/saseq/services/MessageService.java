@@ -60,33 +60,20 @@ public class MessageService {
         }
     }
 
-    public MessageService(JDA jda, CompactFormatter compact, AttachmentFetcher attachments, DmInboxService dmInbox) {
+    private final ChannelFinder channelFinder;
+
+    public MessageService(JDA jda, CompactFormatter compact, AttachmentFetcher attachments, DmInboxService dmInbox,
+                          ChannelFinder channelFinder) {
         this.jda = jda;
         this.compact = compact;
         this.attachments = attachments;
         this.dmInbox = dmInbox;
+        this.channelFinder = channelFinder;
     }
 
-    /**
-     * Helper method to get a MessageChannel by ID, checking both text channels and thread channels.
-     */
+    /** Any server channel that holds messages, or null. See {@link ChannelFinder}. */
     private MessageChannel getMessageChannelById(String channelId) {
-        // First try text channel
-        TextChannel textChannel = jda.getTextChannelById(channelId);
-        if (textChannel != null) {
-            return textChannel;
-        }
-        // Then try news/announcement channel
-        NewsChannel newsChannel = jda.getNewsChannelById(channelId);
-        if (newsChannel != null) {
-            return newsChannel;
-        }
-        // Then try thread channel
-        ThreadChannel threadChannel = jda.getThreadChannelById(channelId);
-        if (threadChannel != null) {
-            return threadChannel;
-        }
-        return null;
+        return channelFinder.find(channelId);
     }
 
     /**
@@ -96,7 +83,7 @@ public class MessageService {
      * @param message   The content of the message to be sent.
      * @return A confirmation message with a link to the sent message.
      */
-    @Tool(name = "send_message", description = "Send a message to a specific channel, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. To attach a file from your own workspace, send it to the bot first with: curl -sT ./file.png <bot address>/files/file.png (the bot address is this MCP endpoint without /mcp), then pass the upload:... value it answers with. Give replyToMessageId to answer a specific message the way a person uses Reply, so it is clear what you are answering. To tag someone, write @ and their name as it shows in that server (@Madi Zubatch), a role (@Full Access) or a channel (#shift-swap): the bot turns it into a real tag when exactly one person or role has that name; <@userId> also works. silent=true delivers without a phone notification, for late-night or low-priority posts. If a message only needs acknowledging, use add_reaction instead of sending a reply.")
+    @Tool(name = "send_message", description = "Send a message to a specific channel, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. To attach a file from your own workspace, send it to the bot first with: curl -sT ./file.png <bot address>/files/file.png (the bot address is this MCP endpoint without /mcp), then pass the upload:... value it answers with. Give replyToMessageId to answer a specific message the way a person uses Reply, so it is clear what you are answering. To tag someone, write @ and their name as it shows in that server (@Madi Zubatch), a role (@Full Access) or a channel (#shift-swap): the bot turns it into a real tag when exactly one person or role has that name; <@userId> also works. silent=true delivers without a phone notification, for late-night or low-priority posts. If a message only needs acknowledging, use add_reaction instead of sending a reply. A message over Discord's 2,000 character limit is sent as several messages, split at line breaks, so one call is enough for a long list.")
     public String sendMessage(@ToolParam(description = "Discord channel ID") String channelId,
                               @ToolParam(description = "Message content (may be empty when attachments are given)", required = false) String message,
                               @ToolParam(description = "Comma-separated file sources: URLs, Discord message links, or upload:... references", required = false) String attachmentUrls,
@@ -112,25 +99,39 @@ public class MessageService {
 
         MessageChannel channel = getMessageChannelById(channelId);
         if (channel == null) {
-            throw new IllegalArgumentException("Channel not found by channelId");
+            throw channelFinder.notFound(channelId);
         }
         message = resolveMentions(channel, message);
-        net.dv8tion.jda.api.requests.restaction.MessageCreateAction action;
-        if (files.isEmpty()) {
-            action = channel.sendMessage(message);
-        } else if (message == null || message.isBlank()) {
-            action = channel.sendFiles(files);
-        } else {
-            action = channel.sendMessage(message).addFiles(files);
+        // A post over Discord's limit goes out as several messages, split at line breaks; the first carries the files.
+        List<String> parts = message == null || message.isBlank() ? List.of() : MessageSplitter.split(message);
+        if (parts.size() > MessageSplitter.MAX_PARTS) {
+            throw new IllegalArgumentException("The message is " + message.length() + " characters, more than "
+                    + MessageSplitter.MAX_PARTS + " Discord messages; shorten it or send it as a file");
         }
-        if (isProvided(replyToMessageId)) {
-            action = action.setMessageReference(replyToMessageId.trim()).failOnInvalidReply(false);
+        Message sentMessage = null;
+        for (int i = 0; i < Math.max(1, parts.size()); i++) {
+            String text = parts.isEmpty() ? null : parts.get(i);
+            net.dv8tion.jda.api.requests.restaction.MessageCreateAction action;
+            if (i > 0 || files.isEmpty()) {
+                action = channel.sendMessage(text);
+            } else if (text == null) {
+                action = channel.sendFiles(files);
+            } else {
+                action = channel.sendMessage(text).addFiles(files);
+            }
+            if (i == 0 && isProvided(replyToMessageId)) {
+                action = action.setMessageReference(replyToMessageId.trim()).failOnInvalidReply(false);
+            }
+            if ("true".equalsIgnoreCase(silent)) {
+                action = action.setSuppressedNotifications(true);
+            }
+            Message sent = action.complete();
+            if (sentMessage == null) {
+                sentMessage = sent;
+            }
         }
-        if ("true".equalsIgnoreCase(silent)) {
-            action = action.setSuppressedNotifications(true);
-        }
-        Message sentMessage = action.complete();
-        return "Message sent successfully" + (files.isEmpty() ? "" : " with " + files.size() + " attachment(s)")
+        return "Message sent successfully" + (parts.size() > 1 ? " as " + parts.size() + " messages (it was over 2,000 characters)" : "")
+                + (files.isEmpty() ? "" : " with " + files.size() + " attachment(s)")
                 + ". Message link: " + sentMessage.getJumpUrl();
     }
 
@@ -155,10 +156,11 @@ public class MessageService {
         if (newMessage == null || newMessage.isEmpty()) {
             throw new IllegalArgumentException("newMessage cannot be null");
         }
+        MessageSplitter.requireFits(newMessage, "An edited message");
 
         MessageChannel channel = getMessageChannelById(channelId);
         if (channel == null) {
-            throw new IllegalArgumentException("Channel not found by channelId");
+            throw channelFinder.notFound(channelId);
         }
         Message messageById = channel.retrieveMessageById(messageId).complete();
         if (messageById == null) {
@@ -187,7 +189,7 @@ public class MessageService {
 
         MessageChannel channel = getMessageChannelById(channelId);
         if (channel == null) {
-            throw new IllegalArgumentException("Channel not found by channelId");
+            throw channelFinder.notFound(channelId);
         }
         Message messageById = channel.retrieveMessageById(messageId).complete();
         if (messageById == null) {
@@ -235,7 +237,7 @@ public class MessageService {
 
         MessageChannel channel = getMessageChannelById(channelId);
         if (channel == null) {
-            throw new IllegalArgumentException("Channel not found by channelId");
+            throw channelFinder.notFound(channelId);
         }
         List<Message> messages;
         if (isProvided(before)) {
@@ -297,7 +299,7 @@ public class MessageService {
         if (isProvided(messageId)) {
             MessageChannel channel = getMessageChannelById(channelId.trim());
             if (channel == null) {
-                throw new IllegalArgumentException("Channel not found by channelId");
+                throw channelFinder.notFound(channelId);
             }
             thread = channel.retrieveMessageById(messageId.trim()).complete().createThreadChannel(title).complete();
         } else {
@@ -322,7 +324,7 @@ public class MessageService {
         }
         MessageChannel channel = getMessageChannelById(channelId.trim());
         if (channel == null) {
-            throw new IllegalArgumentException("Channel not found by channelId");
+            throw channelFinder.notFound(channelId);
         }
         if ("true".equalsIgnoreCase(unpin)) {
             channel.unpinMessageById(messageId.trim()).complete();
@@ -582,7 +584,7 @@ public class MessageService {
         }
         MessageChannel channel = getMessageChannelById(channelId.trim());
         if (channel == null) {
-            throw new IllegalArgumentException("Channel not found by channelId");
+            throw channelFinder.notFound(channelId);
         }
         List<Emoji> reactions = EmojiResolver.parse(emoji, guildOf(channel), jda);
         for (Emoji reaction : reactions) {
@@ -717,7 +719,7 @@ public class MessageService {
 
         MessageChannel channel = getMessageChannelById(channelId);
         if (channel == null) {
-            throw new IllegalArgumentException("Channel not found by channelId");
+            throw channelFinder.notFound(channelId);
         }
         Message message = channel.retrieveMessageById(messageId).complete();
         if (message == null) {
@@ -750,7 +752,7 @@ public class MessageService {
 
         MessageChannel channel = getMessageChannelById(channelId);
         if (channel == null) {
-            throw new IllegalArgumentException("Channel not found by channelId");
+            throw channelFinder.notFound(channelId);
         }
         Message message = channel.retrieveMessageById(messageId).complete();
         if (message == null) {

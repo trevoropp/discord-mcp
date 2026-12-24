@@ -131,16 +131,28 @@ public class AttachmentFetcher {
                 .timeout(Duration.ofSeconds(20))
                 .GET()
                 .build();
-        HttpResponse<byte[]> response;
+        // The body is read as a stream and cut off just past the limit, so a link to a huge file
+        // cannot fill the bot's memory before the size check.
+        HttpResponse<java.io.InputStream> response;
+        byte[] data;
         try {
-            response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            try (java.io.InputStream in = response.body()) {
+                if (response.statusCode() >= 300) {
+                    throw new IllegalArgumentException("Could not download " + shown(url) + ": HTTP " + response.statusCode()
+                            + expiredHint(uri, response.statusCode()));
+                }
+                long declared = response.headers().firstValueAsLong("content-length").orElse(-1);
+                if (declared > MAX_BYTES) {
+                    throw new IllegalArgumentException("Attachment is " + (declared / (1024 * 1024)) + " MB; the limit is 8 MB: " + shown(url));
+                }
+                data = in.readNBytes((int) MAX_BYTES + 1);
+            }
+        } catch (IllegalArgumentException ex) {
+            throw ex;
         } catch (Exception ex) {
-            throw new IllegalArgumentException("Could not download " + url + ": " + ex.getMessage());
+            throw new IllegalArgumentException("Could not download " + shown(url) + ": " + ex.getMessage());
         }
-        if (response.statusCode() >= 300) {
-            throw new IllegalArgumentException("Could not download " + url + ": HTTP " + response.statusCode());
-        }
-        byte[] data = response.body();
         String contentType = response.headers().firstValue("content-type").orElse("").toLowerCase();
         String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase();
         if (contentType.startsWith("text/html") && !path.endsWith(".html") && !path.endsWith(".htm")) {
@@ -151,9 +163,26 @@ public class AttachmentFetcher {
             throw new IllegalArgumentException("Downloaded file is empty: " + url);
         }
         if (data.length > MAX_BYTES) {
-            throw new IllegalArgumentException("Attachment is " + (data.length / (1024 * 1024)) + " MB; the limit is 8 MB: " + url);
+            throw new IllegalArgumentException("Attachment is over the 8 MB limit: " + shown(url));
         }
         return new Fetched(fileName(uri, response), data);
+    }
+
+    /** A URL as shown in an error: without its query string, which for Discord file links is a long signature. */
+    static String shown(String url) {
+        int q = url.indexOf('?');
+        return q < 0 ? url : url.substring(0, q);
+    }
+
+    /** Discord file links are signed and stop working after about a day; the message they came from does not. */
+    static String expiredHint(URI uri, int status) {
+        String host = uri.getHost() == null ? "" : uri.getHost();
+        boolean discordFile = host.endsWith("discordapp.com") || host.endsWith("discordapp.net") || host.endsWith("discord.com");
+        if (discordFile && (status == 403 || status == 404)) {
+            return ". Discord file links expire after about a day. Pass the link of the message that holds the file instead "
+                    + "(https://discord.com/channels/<server>/<channel>/<message>), or get a fresh link with get_attachment.";
+        }
+        return "";
     }
 
     /** Turns a Google Drive share link into its direct-download form; other URLs pass through. */
@@ -167,7 +196,7 @@ public class AttachmentFetcher {
         return uri;
     }
 
-    private static String fileName(URI uri, HttpResponse<byte[]> response) {
+    private static String fileName(URI uri, HttpResponse<?> response) {
         String disposition = response.headers().firstValue("content-disposition").orElse("");
         int i = disposition.toLowerCase().indexOf("filename=");
         if (i >= 0) {

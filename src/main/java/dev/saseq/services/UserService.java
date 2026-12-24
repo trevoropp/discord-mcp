@@ -568,10 +568,6 @@ public class UserService {
         return action;
     }
 
-    private static String personalize(String message, String name) {
-        String first = name == null ? "" : name.trim().split("\\s+")[0];
-        return message.replace("{name}", name == null ? "" : name).replace("{first}", first);
-    }
 
     /**
      * Edits a private message sent to a specified Discord user.
@@ -594,6 +590,7 @@ public class UserService {
         if (newMessage == null || newMessage.isEmpty()) {
             throw new IllegalArgumentException("newMessage cannot be null");
         }
+        MessageSplitter.requireFits(newMessage, "An edited message");
 
         User user = getUserById(userId);
         if (user == null) {
@@ -655,7 +652,7 @@ public class UserService {
                                       @ToolParam(description = "Only messages sent at or after this time. ISO date-time, e.g. 2026-10-23T08:00:00-10:00", required = false) String since,
                                       @ToolParam(description = "true = full detail per message (IDs, user IDs, usernames). Default false = compact.", required = false) String verbose) {
         if (userId == null || userId.isEmpty()) {
-            throw new IllegalArgumentException("userId cannot be null");
+            throw new IllegalArgumentException("userId is required: the person's Discord user ID. A DM is addressed by the person, not by a channel ID");
         }
         int limit = parseMessageLimit(count);
         validateCursorParameters(before, after, around);
