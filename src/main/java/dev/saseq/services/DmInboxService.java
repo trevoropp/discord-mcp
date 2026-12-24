@@ -72,8 +72,9 @@ import java.util.stream.Collectors;
  * {@code "type":"message_edited"} with the new content, unless the text and attachments are
  * unchanged from the last version this process forwarded. A duplicate Discord delivery of a
  * message that is already queued or was accepted by the webhook is not pushed again.
- * A delivery that fails with a network error or a 5xx is retried once after a short delay; a 4xx
- * is not retried, but the response body is logged so the rejection can be diagnosed.
+ * A delivery that fails with a network error, a 5xx, a 429 or a 408 is retried once after a short
+ * delay and then queued for later; any other 4xx is not retried, but the response body is logged
+ * so the rejection can be diagnosed.
  *
  * Bursts are coalesced: the first message from a sender starts a hold of
  * {@code WEBHOOK_COALESCE_SECONDS} (default 45, 0 disables), and anything more they send in that
@@ -95,7 +96,21 @@ import java.util.stream.Collectors;
  * a wake: it joins a hold that is already open, or else waits and is delivered as
  * {@code heldMessages} on the server's next push ({@code WEBHOOK_ACK_FILTER=off} disables this).
  * Member join and leave events ride along the same way as {@code heldMemberEvents}.
- * {@code get_push_stats} reports pushes per server, channel and type per day.
+ * {@code get_push_stats} reports pushes per server, channel and type per day, and for message
+ * wakes how many led to no reply or reaction from the bot there within ten minutes.
+ *
+ * Every push carries {@code wakeSeq} and {@code wakeId} (a per-server number that only goes up,
+ * across restarts, so a receiver can spot a gap), {@code attention} ({@code urgent},
+ * {@code respond} or {@code fyi}, see {@link WakeLabels}) with {@code attentionReason} and
+ * {@code addressedToBot}, and {@code contextComplete} (true when {@code recentMessages} reaches
+ * back to the bot's own last post there). How much earlier conversation rides along is a
+ * per-server option ({@link WakeSettings}), as are quiet hours and digest times. A fourth watch
+ * mode, "digest", never wakes by itself: its messages, and ordinary watched-channel messages
+ * during a server's quiet hours, are collected and sent as one {@code channel_digest} event at
+ * the next digest time or when quiet hours end. A push that still fails after its quick retry
+ * goes to a queue on disk and is tried again for up to an hour ({@link WakeOutbox}); it then
+ * arrives with {@code isRetry:true} and {@code delayedSeconds}. After a restart, messages posted
+ * while the bot was away are handled as if they had just arrived, with {@code deliveredLate:true}.
  * Threads follow their parent channel. A message with an
  * urgent keyword ({@code WEBHOOK_URGENT_KEYWORDS}) is pushed at once from anywhere with
  * {@code urgent:true}. After three failed pushes in a row to one server, {@code WEBHOOK_ALERT_USER_ID}

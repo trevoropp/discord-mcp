@@ -146,8 +146,9 @@ class WakePathTest {
         when(m.getAuthor()).thenReturn(author);
         when(m.getChannelType()).thenReturn(ChannelType.PRIVATE);
         when(m.isFromGuild()).thenReturn(false);
+        String channelId = "dm-" + author.getId(); // read from the mock before stubbing another one
         MessageChannelUnion channel = mock(MessageChannelUnion.class);
-        when(channel.getId()).thenReturn("dm-" + author.getId());
+        when(channel.getId()).thenReturn(channelId);
         when(m.getChannel()).thenReturn(channel);
         when(m.getContentRaw()).thenReturn(text);
         when(m.getTimeCreated()).thenReturn(OffsetDateTime.now());

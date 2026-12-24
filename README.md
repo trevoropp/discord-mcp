@@ -423,6 +423,19 @@ Remote MCP Connector:
 
 > **Safety notices.** A message that matches an urgent keyword (`WEBHOOK_URGENT_KEYWORDS`) wakes the agent and is also sent by DM straight to the people in `URGENT_NOTIFY_USER_IDS` (default: `WEBHOOK_ALERT_USER_ID`; `off` disables), at most once per channel or DM every ten minutes.
 
+#### Waking the Agent
+- [`get_wake_options`](), [`set_wake_options`](): Per-server quiet hours, digest times, timezone and how much earlier conversation each wake carries
+- [`test_webhook`](): Send a test wake to one server's agent and report whether its endpoint accepted it
+- [`set_channel_watch`](): now also takes `digest`: the channel never wakes by itself; its messages go out in the server's digest
+
+> **What every wake carries.** `wakeSeq` / `wakeId` (a per-server number that only goes up, so a gap means a missed wake), `attention` (`urgent`, `respond` or `fyi`) with `attentionReason` and `addressedToBot`, `recentMessages` (everything since the bot's own last post there, at least 6 messages, within the server's limits) with `contextComplete`, `journalNotes` (the latest journal notes for the server) and `senderRoster` (the sender's roster fields).
+>
+> **Delivery.** A push that fails with a network error, 5xx, 429 or 408 is retried after 5 seconds, then queued on disk (`wake-queue.txt`) and retried after 30 seconds, 2, 5, 10 and 15 minutes for up to an hour; a late delivery carries `isRetry:true` and `delayedSeconds`. After a restart the bot looks at what was posted while it was away, in channels and recently active DMs, and handles each message as if it had just arrived, with `deliveredLate:true`.
+>
+> **Digest and quiet hours.** Messages in a `digest` channel, and ordinary watched-channel messages during a server's quiet hours, are sent as one `channel_digest` event at the next digest time or when quiet hours end. DMs, @mentions, replies to the bot and urgent keywords always wake at once. Both are off until set.
+>
+> **No-action figures.** `get_push_stats` shows, per channel, how many message wakes led to no reply or reaction from the bot there within 10 minutes.
+
 #### Channel Management
 - [`create_text_channel`](): Create a new text channel
 - [`edit_text_channel`](): Edit settings of a text channel (name, topic, nsfw, slowmode, category, position)
