@@ -56,7 +56,7 @@ public class InviteService {
                 .trim();
     }
 
-    @Tool(name = "create_invite", description = "Create a new invite link for a specific channel")
+    @Tool(name = "create_invite", description = "Create a new invite link for a specific channel", resultConverter = RawTextResult.class)
     public String createInvite(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the channel the invite directs to") String channelId,
@@ -91,7 +91,7 @@ public class InviteService {
                 "\n  • Temporary: " + invite.isTemporary();
     }
 
-    @Tool(name = "list_invites", description = "List all active invites on the server with their statistics")
+    @Tool(name = "list_invites", description = "List all active invites on the server with their statistics", resultConverter = RawTextResult.class)
     public String listInvites(
             @ToolParam(description = "Discord server ID", required = false) String guildId) {
 
@@ -122,7 +122,7 @@ public class InviteService {
                         .collect(Collectors.joining("\n"));
     }
 
-    @Tool(name = "delete_invite", description = "Delete (revoke) an invite so the link stops working")
+    @Tool(name = "delete_invite", description = "Delete (revoke) an invite so the link stops working", resultConverter = RawTextResult.class)
     public String deleteInvite(
             @ToolParam(description = "Invite code or full URL (e.g. 'ABCde' or 'https://discord.gg/ABCde')") String inviteCode) {
 
@@ -132,7 +132,7 @@ public class InviteService {
         return "Successfully deleted invite: " + code;
     }
 
-    @Tool(name = "get_invite_details", description = "Get details about a specific invite (works for any public invite)")
+    @Tool(name = "get_invite_details", description = "Get details about a specific invite (works for any public invite)", resultConverter = RawTextResult.class)
     public String getInviteDetails(
             @ToolParam(description = "Invite code or full URL (e.g. 'ABCde' or 'https://discord.gg/ABCde')") String inviteCode,
             @ToolParam(description = "Whether to include approximate member counts (default true)", required = false) String withCounts) {

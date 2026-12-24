@@ -38,7 +38,7 @@ public class CategoryService {
      * @param name    The name for the new category.
      * @return A confirmation message with the name of the created category.
      */
-    @Tool(name = "create_category", description = "Create a new category for channels")
+    @Tool(name = "create_category", description = "Create a new category for channels", resultConverter = RawTextResult.class)
     public String createCategory(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                  @ToolParam(description = "Discord category name") String name) {
         guildId = resolveGuildId(guildId);
@@ -64,7 +64,7 @@ public class CategoryService {
      * @param categoryId The ID of the category to be deleted.
      * @return A confirmation message with the name of the deleted category.
      */
-    @Tool(name = "delete_category", description = "Delete a category")
+    @Tool(name = "delete_category", description = "Delete a category", resultConverter = RawTextResult.class)
     public String deleteCategory(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                  @ToolParam(description = "Discord category ID") String categoryId) {
         guildId = resolveGuildId(guildId);
@@ -94,7 +94,7 @@ public class CategoryService {
      * @param categoryName The name of the category to find.
      * @return A message containing the name and ID of the found category.
      */
-    @Tool(name = "edit_category", description = "Edit a category (rename or move position)")
+    @Tool(name = "edit_category", description = "Edit a category (rename or move position)", resultConverter = RawTextResult.class)
     public String editCategory(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                @ToolParam(description = "Discord category ID") String categoryId,
                                @ToolParam(description = "New category name", required = false) String name,
@@ -126,7 +126,7 @@ public class CategoryService {
         return "Updated category: " + category.getName() + " (ID: " + category.getId() + ")";
     }
 
-    @Tool(name = "find_category", description = "Find a category ID using name and server ID")
+    @Tool(name = "find_category", description = "Find a category ID using name and server ID", resultConverter = RawTextResult.class)
     public String findCategory(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                @ToolParam(description = "Discord category name") String categoryName) {
         guildId = resolveGuildId(guildId);
@@ -163,7 +163,7 @@ public class CategoryService {
      * @param categoryId The ID of the category from which to list channels.
      * @return A formatted string listing the channels in the category, including their type, name, and ID.
      */
-    @Tool(name = "list_channels_in_category", description = "List of channels in a specific category")
+    @Tool(name = "list_channels_in_category", description = "List of channels in a specific category", resultConverter = RawTextResult.class)
     public String listChannelsInCategory(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                          @ToolParam(description = "Discord category ID") String categoryId) {
         guildId = resolveGuildId(guildId);

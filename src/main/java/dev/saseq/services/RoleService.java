@@ -41,7 +41,7 @@ public class RoleService {
      * @param guildId Optional ID of the Discord server (guild). If not provided, the default server will be used.
      * @return A formatted string containing all roles with their ID, name, color, position, and permissions.
      */
-    @Tool(name = "list_roles", description = "Returns a list of all roles on the server along with their ID, names, colors, positions, and permissions")
+    @Tool(name = "list_roles", description = "Returns a list of all roles on the server along with their ID, names, colors, positions, and permissions", resultConverter = RawTextResult.class)
     public String listRoles(@ToolParam(description = "Discord server ID", required = false) String guildId) {
         guildId = resolveGuildId(guildId);
         if (guildId == null || guildId.isEmpty()) {
@@ -90,7 +90,7 @@ public class RoleService {
      * @param permissions  Optional permissions bitfield value as string. Default is 0.
      * @return A confirmation message with details of the created role.
      */
-    @Tool(name = "create_role", description = "Creates a new role on the server with specified parameters")
+    @Tool(name = "create_role", description = "Creates a new role on the server with specified parameters", resultConverter = RawTextResult.class)
     public String createRole(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "Name of the new role") String name,
@@ -160,7 +160,7 @@ public class RoleService {
      * @param permissions  Optional new permissions bitfield value.
      * @return A confirmation message with updated role details.
      */
-    @Tool(name = "edit_role", description = "Updates settings of an existing role. All parameters except guild_id and role_id are optional")
+    @Tool(name = "edit_role", description = "Updates settings of an existing role. All parameters except guild_id and role_id are optional", resultConverter = RawTextResult.class)
     public String editRole(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the role to edit") String roleId,
@@ -246,7 +246,7 @@ public class RoleService {
      * @param roleId  ID of the role to delete.
      * @return A confirmation message with the deleted role's name.
      */
-    @Tool(name = "delete_role", description = "Permanently deletes a role from the server")
+    @Tool(name = "delete_role", description = "Permanently deletes a role from the server", resultConverter = RawTextResult.class)
     public String deleteRole(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the role to delete") String roleId) {
@@ -294,7 +294,7 @@ public class RoleService {
      * @param roleId  ID of the role to assign.
      * @return A confirmation message with user and role details.
      */
-    @Tool(name = "assign_role", description = "Assigns a specified role to a user")
+    @Tool(name = "assign_role", description = "Assigns a specified role to a user", resultConverter = RawTextResult.class)
     public String assignRole(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the user to receive the role") String userId,
@@ -356,7 +356,7 @@ public class RoleService {
      * @param roleId  ID of the role to remove.
      * @return A confirmation message with user and role details.
      */
-    @Tool(name = "remove_role", description = "Removes a specified role from a user")
+    @Tool(name = "remove_role", description = "Removes a specified role from a user", resultConverter = RawTextResult.class)
     public String removeRole(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the user from whom to remove the role") String userId,

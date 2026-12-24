@@ -36,7 +36,7 @@ public class ThreadService {
      * @param guildId Optional ID of the Discord server (guild). If not provided, the default server will be used.
      * @return A formatted string listing all active threads in the server, including their name, ID, and parent channel.
      */
-    @Tool(name = "list_active_threads", description = "List all active threads in the server")
+    @Tool(name = "list_active_threads", description = "List all active threads in the server", resultConverter = RawTextResult.class)
     public String listActiveThreads(@ToolParam(description = "Discord server ID", required = false) String guildId) {
         guildId = resolveGuildId(guildId);
         if (guildId == null || guildId.isEmpty()) {

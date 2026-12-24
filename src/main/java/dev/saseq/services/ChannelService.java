@@ -38,7 +38,7 @@ public class ChannelService {
         return guild;
     }
 
-    @Tool(name = "delete_channel", description = "Delete a channel")
+    @Tool(name = "delete_channel", description = "Delete a channel", resultConverter = RawTextResult.class)
     public String deleteChannel(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                 @ToolParam(description = "Discord channel ID") String channelId,
                                 @ToolParam(description = "Reason for audit log", required = false) String reason) {
@@ -52,7 +52,7 @@ public class ChannelService {
         return "Deleted " + channel.getType().name() + " channel: " + channel.getName();
     }
 
-    @Tool(name = "create_text_channel", description = "Create a new text channel")
+    @Tool(name = "create_text_channel", description = "Create a new text channel", resultConverter = RawTextResult.class)
     public String createTextChannel(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                     @ToolParam(description = "Channel name") String name,
                                     @ToolParam(description = "Category ID", required = false) String categoryId,
@@ -76,7 +76,7 @@ public class ChannelService {
         return "Created text channel: " + textChannel.getName() + " (ID: " + textChannel.getId() + ")";
     }
 
-    @Tool(name = "find_channel", description = "Find a channel type and ID using name and server ID")
+    @Tool(name = "find_channel", description = "Find a channel type and ID using name and server ID", resultConverter = RawTextResult.class)
     public String findChannel(@ToolParam(description = "Discord server ID", required = false) String guildId,
                               @ToolParam(description = "Discord channel name") String channelName) {
         Guild guild = getGuild(guildId);
@@ -96,7 +96,7 @@ public class ChannelService {
         return "Retrieved " + channel.getType().name() + " channel: " + channel.getName() + " (ID: " + channel.getId() + ")";
     }
 
-    @Tool(name = "list_channels", description = "List of all channels")
+    @Tool(name = "list_channels", description = "List of all channels", resultConverter = RawTextResult.class)
     public String listChannels(@ToolParam(description = "Discord server ID", required = false) String guildId) {
         Guild guild = getGuild(guildId);
         List<GuildChannel> channels = guild.getChannels();
@@ -107,7 +107,7 @@ public class ChannelService {
                         .collect(Collectors.joining("\n"));
     }
 
-    @Tool(name = "edit_text_channel", description = "Edit settings of a text channel (name, topic, nsfw, slowmode, category, position)")
+    @Tool(name = "edit_text_channel", description = "Edit settings of a text channel (name, topic, nsfw, slowmode, category, position)", resultConverter = RawTextResult.class)
     public String editTextChannel(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                   @ToolParam(description = "Channel ID") String channelId,
                                   @ToolParam(description = "New channel name", required = false) String name,
@@ -163,7 +163,7 @@ public class ChannelService {
         throw new IllegalArgumentException("Channel not found or is not a standard text/news channel");
     }
 
-    @Tool(name = "get_channel_info", description = "Get detailed information about a channel")
+    @Tool(name = "get_channel_info", description = "Get detailed information about a channel", resultConverter = RawTextResult.class)
     public String getChannelInfo(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                  @ToolParam(description = "Channel ID") String channelId) {
         Guild guild = getGuild(guildId);
@@ -203,7 +203,7 @@ public class ChannelService {
         return info.toString();
     }
 
-    @Tool(name = "move_channel", description = "Move a channel to another category and/or change its position")
+    @Tool(name = "move_channel", description = "Move a channel to another category and/or change its position", resultConverter = RawTextResult.class)
     public String moveChannel(@ToolParam(description = "Discord server ID", required = false) String guildId,
                               @ToolParam(description = "Channel ID") String channelId,
                               @ToolParam(description = "Target category ID (empty to remove from category)", required = false) String categoryId,

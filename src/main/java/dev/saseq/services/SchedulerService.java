@@ -267,7 +267,7 @@ public class SchedulerService implements DisposableBean {
 
     // ---- tools ----
 
-    @Tool(name = "schedule_message", description = "Have the bot send a message later, or on a repeating schedule, with no agent run when it goes out. Give channelId, or userIds (comma-separated) for DMs, and the message. at is when: 2026-12-24T06:30 (local time), 06:30 (the next time it is 6:30), or +45 (minutes from now). repeat makes it recurring at that time of day: daily, weekdays, weekends, days such as mon,wed,fri, or once a month: monthly:15 (a day of the month), monthly:last (its last day), monthly:1st-mon, monthly:last-tue or monthly:2nd-last-tue (a weekday counted from the start or the end of the month). timezone is a name like Pacific/Honolulu or America/Chicago (default: the bot's display timezone). silent=true sends without a phone notification. Tags (@Name, #channel) and bulk-DM placeholders ({first}, roster fields) work as usual. Scheduled messages can carry files: pass URLs or Discord message links in attachmentUrls (store the file with store_file first and use its link; upload: references expire). Use this for fixed announcements and reminders, so no agent has to wake up just to post the same text. list_scheduled shows what is queued; cancel_scheduled stops one.")
+    @Tool(name = "schedule_message", description = "Have the bot send a message later, or on a repeating schedule, with no agent run when it goes out. Give channelId, or userIds (comma-separated) for DMs, and the message. at is when: 2026-12-24T06:30 (local time), 06:30 (the next time it is 6:30), or +45 (minutes from now). repeat makes it recurring at that time of day: daily, weekdays, weekends, days such as mon,wed,fri, or once a month: monthly:15 (a day of the month), monthly:last (its last day), monthly:1st-mon, monthly:last-tue or monthly:2nd-last-tue (a weekday counted from the start or the end of the month). timezone is a name like Pacific/Honolulu or America/Chicago (default: the bot's display timezone). silent=true sends without a phone notification. Tags (@Name, #channel) and bulk-DM placeholders ({first}, roster fields) work as usual. Scheduled messages can carry files: pass URLs or Discord message links in attachmentUrls (store the file with store_file first and use its link; upload: references expire). Use this for fixed announcements and reminders, so no agent has to wake up just to post the same text. list_scheduled shows what is queued; cancel_scheduled stops one.", resultConverter = RawTextResult.class)
     public String scheduleMessage(@ToolParam(description = "The message to send") String message,
                                   @ToolParam(description = "When: 2026-12-24T06:30, 06:30, or +45") String at,
                                   @ToolParam(description = "Channel to post in", required = false) String channelId,
@@ -329,7 +329,7 @@ public class SchedulerService implements DisposableBean {
                 + show(j.nextRun, j.zone) + ". cancel_scheduled " + j.id + " stops it.";
     }
 
-    @Tool(name = "remind_me", description = "Have the bot wake you at a set time with a note, instead of you checking back on a timer. At that time the server's agent receives a reminder event carrying your note. Give the note, when (2026-12-24T16:00, 16:00, or +90 for minutes from now) and the guildId whose agent should be woken; optionally the channelId or userId it concerns, which come back with the event. Use it for follow-ups: 'check whether the part arrived', 'ask again tomorrow morning'.")
+    @Tool(name = "remind_me", description = "Have the bot wake you at a set time with a note, instead of you checking back on a timer. At that time the server's agent receives a reminder event carrying your note. Give the note, when (2026-12-24T16:00, 16:00, or +90 for minutes from now) and the guildId whose agent should be woken; optionally the channelId or userId it concerns, which come back with the event. Use it for follow-ups: 'check whether the part arrived', 'ask again tomorrow morning'.", resultConverter = RawTextResult.class)
     public String remindMe(@ToolParam(description = "What to be reminded of, written so it makes sense later") String note,
                            @ToolParam(description = "When: 2026-12-24T16:00, 16:00, or +90") String at,
                            @ToolParam(description = "Server whose agent is woken") String guildId,
@@ -366,7 +366,7 @@ public class SchedulerService implements DisposableBean {
         return "Reminder #" + j.id + " set for " + show(j.nextRun, j.zone) + ".";
     }
 
-    @Tool(name = "await_reply", description = "Wake the agent only if someone has NOT written back by a deadline. Give the userId you are waiting on, by (2026-12-24T17:00, 17:00, or +120 for minutes from now) and a note. If the person DMs the bot before then (or posts in channelId, when you give one), nothing happens: their message reaches you the normal way. If the deadline passes in silence, the server's agent gets a no_reply event with your note, so you can follow up or escalate. Use it after asking someone a question, instead of checking back on a timer.")
+    @Tool(name = "await_reply", description = "Wake the agent only if someone has NOT written back by a deadline. Give the userId you are waiting on, by (2026-12-24T17:00, 17:00, or +120 for minutes from now) and a note. If the person DMs the bot before then (or posts in channelId, when you give one), nothing happens: their message reaches you the normal way. If the deadline passes in silence, the server's agent gets a no_reply event with your note, so you can follow up or escalate. Use it after asking someone a question, instead of checking back on a timer.", resultConverter = RawTextResult.class)
     public String awaitReply(@ToolParam(description = "Person you are waiting on") String userId,
                              @ToolParam(description = "Deadline: 2026-12-24T17:00, 17:00, or +120") String by,
                              @ToolParam(description = "What you asked and what to do if there is no answer") String note,
@@ -432,7 +432,7 @@ public class SchedulerService implements DisposableBean {
         return out.length() == 0 ? "Nothing is scheduled." : out.toString().stripTrailing();
     }
 
-    @Tool(name = "cancel_scheduled", description = "Cancel a scheduled message, a repeating message, a reminder or a reply being waited on, by its ID from list_scheduled.")
+    @Tool(name = "cancel_scheduled", description = "Cancel a scheduled message, a repeating message, a reminder or a reply being waited on, by its ID from list_scheduled.", resultConverter = RawTextResult.class)
     public String cancelScheduled(@ToolParam(description = "ID, e.g. 12") String id) {
         String key = id == null ? "" : id.trim().replace("#", "");
         synchronized (jobs) {

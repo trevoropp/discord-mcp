@@ -33,7 +33,7 @@ public class DiscordService {
      * @param guildId Optional ID of the Discord server (guild). If not provided, the default server will be used.
      * @return A formatted string containing server details, including name, ID, owner, creation date, member count, channel counts, and boost status.
      */
-    @Tool(name = "get_server_info", description = "Get detailed discord server information")
+    @Tool(name = "get_server_info", description = "Get detailed discord server information", resultConverter = RawTextResult.class)
     public String getServerInfo(@ToolParam(description = "Discord server ID", required = false) String guildId) {
         guildId = resolveGuildId(guildId);
         if (guildId == null || guildId.isEmpty()) {

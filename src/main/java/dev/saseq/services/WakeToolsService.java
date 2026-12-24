@@ -149,7 +149,7 @@ public class WakeToolsService {
         return s == null || s.isBlank();
     }
 
-    @Tool(name = "test_webhook", description = "Send a test wake to one server's agent and report whether its endpoint accepted it and how long it took. Use it to confirm the connection after a change or when a server has gone quiet. It is a real wake: the agent runs once, sees type test_ping with your note, and has nothing to do.")
+    @Tool(name = "test_webhook", description = "Send a test wake to one server's agent and report whether its endpoint accepted it and how long it took. Use it to confirm the connection after a change or when a server has gone quiet. It is a real wake: the agent runs once, sees type test_ping with your note, and has nothing to do.", resultConverter = RawTextResult.class)
     public String testWebhook(@ToolParam(description = "Server whose agent to ping") String guildId,
                               @ToolParam(description = "A line the agent sees with the test", required = false) String note) {
         return inbox.testWebhook(guild(guildId), note);

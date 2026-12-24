@@ -487,7 +487,7 @@ public class ReadingToolsService {
         return out;
     }
 
-    @Tool(name = "journal_add", description = "Leave a short note of what you read, handled or decided, so later runs (yours or another agent's) can start from the note instead of re-reading the messages. Attach it to a channel (channelId), to a DM conversation (userId) or to a whole server (guildId only). Write one or two lines a colleague could act on: what happened, what you did, what is still open. catch_up shows the notes added since the reader's last look, and journal_read lists them. Not for lasting facts about a person (use save_person_note), and never phone numbers, addresses, SSNs or pay amounts.")
+    @Tool(name = "journal_add", description = "Leave a short note of what you read, handled or decided, so later runs (yours or another agent's) can start from the note instead of re-reading the messages. Attach it to a channel (channelId), to a DM conversation (userId) or to a whole server (guildId only). Write one or two lines a colleague could act on: what happened, what you did, what is still open. catch_up shows the notes added since the reader's last look, and journal_read lists them. Not for lasting facts about a person (use save_person_note), and never phone numbers, addresses, SSNs or pay amounts.", resultConverter = RawTextResult.class)
     public String journalAdd(@ToolParam(description = "The note, at most " + MAX_NOTE + " characters") String note,
                              @ToolParam(description = "Channel the note is about", required = false) String channelId,
                              @ToolParam(description = "DM conversation the note is about (user ID)", required = false) String userId,

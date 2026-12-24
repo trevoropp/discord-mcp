@@ -59,7 +59,7 @@ public class VoiceChannelService {
         }
     }
 
-    @Tool(name = "create_voice_channel", description = "Create a new voice channel in a guild")
+    @Tool(name = "create_voice_channel", description = "Create a new voice channel in a guild", resultConverter = RawTextResult.class)
     public String createVoiceChannel(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "Channel name") String name,
@@ -87,7 +87,7 @@ public class VoiceChannelService {
         return "Created voice channel: " + channel.getName() + " (ID: " + channel.getId() + ")";
     }
 
-    @Tool(name = "create_stage_channel", description = "Create a new stage channel for audio events in a guild")
+    @Tool(name = "create_stage_channel", description = "Create a new stage channel for audio events in a guild", resultConverter = RawTextResult.class)
     public String createStageChannel(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "Channel name") String name,
@@ -111,7 +111,7 @@ public class VoiceChannelService {
         return "Created stage channel: " + channel.getName() + " (ID: " + channel.getId() + ")";
     }
 
-    @Tool(name = "edit_voice_channel", description = "Edit settings of a voice or stage channel (name, bitrate, user limit, region)")
+    @Tool(name = "edit_voice_channel", description = "Edit settings of a voice or stage channel (name, bitrate, user limit, region)", resultConverter = RawTextResult.class)
     public String editVoiceChannel(
             @ToolParam(description = "Channel ID") String channelId,
             @ToolParam(description = "New channel name", required = false) String name,
@@ -147,7 +147,7 @@ public class VoiceChannelService {
         throw new IllegalArgumentException("Voice or stage channel not found by channelId");
     }
 
-    @Tool(name = "move_member", description = "Move a member to another voice channel. The member must already be connected to a voice channel.")
+    @Tool(name = "move_member", description = "Move a member to another voice channel. The member must already be connected to a voice channel.", resultConverter = RawTextResult.class)
     public String moveMember(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the user to move") String userId,
@@ -174,7 +174,7 @@ public class VoiceChannelService {
         }
     }
 
-    @Tool(name = "disconnect_member", description = "Disconnect a member from their current voice channel")
+    @Tool(name = "disconnect_member", description = "Disconnect a member from their current voice channel", resultConverter = RawTextResult.class)
     public String disconnectMember(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the user to disconnect") String userId) {
@@ -195,7 +195,7 @@ public class VoiceChannelService {
         }
     }
 
-    @Tool(name = "modify_voice_state", description = "Server mute or deafen a member across all voice channels. The member must be in a voice channel.")
+    @Tool(name = "modify_voice_state", description = "Server mute or deafen a member across all voice channels. The member must be in a voice channel.", resultConverter = RawTextResult.class)
     public String modifyVoiceState(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the user") String userId,

@@ -59,7 +59,7 @@ public class ForumService {
         throw new IllegalArgumentException("Forum post not found by postId");
     }
 
-    @Tool(name = "create_forum_channel", description = "Create a new forum channel")
+    @Tool(name = "create_forum_channel", description = "Create a new forum channel", resultConverter = RawTextResult.class)
     public String createForumChannel(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                      @ToolParam(description = "Channel name") String name,
                                      @ToolParam(description = "Category ID", required = false) String categoryId,
@@ -83,7 +83,7 @@ public class ForumService {
         return "Created forum channel: " + forum.getName() + " (ID: " + forum.getId() + ")";
     }
 
-    @Tool(name = "edit_forum_channel", description = "Edit settings of a forum channel (name, topic, nsfw, slowmode, category, position, default sort, default layout)")
+    @Tool(name = "edit_forum_channel", description = "Edit settings of a forum channel (name, topic, nsfw, slowmode, category, position, default sort, default layout)", resultConverter = RawTextResult.class)
     public String editForumChannel(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                    @ToolParam(description = "Forum channel ID") String channelId,
                                    @ToolParam(description = "New channel name", required = false) String name,
@@ -141,7 +141,7 @@ public class ForumService {
         return "Updated forum channel: " + forum.getName() + " (ID: " + forum.getId() + ")";
     }
 
-    @Tool(name = "list_forum_channels", description = "List all forum channels in the server")
+    @Tool(name = "list_forum_channels", description = "List all forum channels in the server", resultConverter = RawTextResult.class)
     public String listForumChannels(@ToolParam(description = "Discord server ID", required = false) String guildId) {
         Guild guild = getGuild(guildId);
         List<ForumChannel> forums = guild.getForumChannels();
@@ -155,7 +155,7 @@ public class ForumService {
                         .collect(Collectors.joining("\n"));
     }
 
-    @Tool(name = "get_forum_channel_info", description = "Get detailed information about a forum channel including tags and settings")
+    @Tool(name = "get_forum_channel_info", description = "Get detailed information about a forum channel including tags and settings", resultConverter = RawTextResult.class)
     public String getForumChannelInfo(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                       @ToolParam(description = "Forum channel ID") String channelId) {
         Guild guild = getGuild(guildId);
@@ -184,7 +184,7 @@ public class ForumService {
         return info.toString();
     }
 
-    @Tool(name = "list_forum_tags", description = "List all available tags in a forum channel")
+    @Tool(name = "list_forum_tags", description = "List all available tags in a forum channel", resultConverter = RawTextResult.class)
     public String listForumTags(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                 @ToolParam(description = "Forum channel ID") String channelId) {
         Guild guild = getGuild(guildId);
@@ -199,7 +199,7 @@ public class ForumService {
                         .collect(Collectors.joining("\n"));
     }
 
-    @Tool(name = "create_forum_post", description = "Create a new forum post (thread) with an initial message in a forum channel")
+    @Tool(name = "create_forum_post", description = "Create a new forum post (thread) with an initial message in a forum channel", resultConverter = RawTextResult.class)
     public String createForumPost(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                   @ToolParam(description = "Forum channel ID") String channelId,
                                   @ToolParam(description = "Post title") String title,
@@ -226,7 +226,7 @@ public class ForumService {
                 + ") in forum " + forum.getName();
     }
 
-    @Tool(name = "list_forum_posts", description = "List active posts (threads) in a forum channel")
+    @Tool(name = "list_forum_posts", description = "List active posts (threads) in a forum channel", resultConverter = RawTextResult.class)
     public String listForumPosts(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                  @ToolParam(description = "Forum channel ID") String channelId) {
         Guild guild = getGuild(guildId);
@@ -247,7 +247,7 @@ public class ForumService {
                         .collect(Collectors.joining("\n"));
     }
 
-    @Tool(name = "modify_forum_post", description = "Modify a forum post: lock/unlock, archive/unarchive, pin/unpin, or change applied tags")
+    @Tool(name = "modify_forum_post", description = "Modify a forum post: lock/unlock, archive/unarchive, pin/unpin, or change applied tags", resultConverter = RawTextResult.class)
     public String modifyForumPost(@ToolParam(description = "Discord server ID", required = false) String guildId,
                                   @ToolParam(description = "Forum post (thread) ID") String postId,
                                   @ToolParam(description = "Lock state (true/false)", required = false) String locked,

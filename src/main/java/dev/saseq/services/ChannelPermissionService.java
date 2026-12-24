@@ -73,7 +73,7 @@ public class ChannelPermissionService {
         return Permission.getPermissions(raw).stream().map(Permission::getName).collect(Collectors.joining(", "));
     }
 
-    @Tool(name = "list_channel_permission_overwrites", description = "Returns all permission overwrites for a channel with role/member breakdown and allow/deny details")
+    @Tool(name = "list_channel_permission_overwrites", description = "Returns all permission overwrites for a channel with role/member breakdown and allow/deny details", resultConverter = RawTextResult.class)
     public String listChannelPermissionOverwrites(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "Channel ID") String channelId) {
@@ -119,7 +119,7 @@ public class ChannelPermissionService {
                 targetType, targetName, targetId, allow, formatPermissions(allow), deny, formatPermissions(deny));
     }
 
-    @Tool(name = "upsert_role_channel_permissions", description = "Creates or updates permission overwrite for a role on a channel")
+    @Tool(name = "upsert_role_channel_permissions", description = "Creates or updates permission overwrite for a role on a channel", resultConverter = RawTextResult.class)
     public String upsertRoleChannelPermissions(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "Channel ID") String channelId,
@@ -140,7 +140,7 @@ public class ChannelPermissionService {
                 allowRaw, denyRaw, allowPermissions, denyPermissions, reason);
     }
 
-    @Tool(name = "upsert_member_channel_permissions", description = "Creates or updates permission overwrite for a member on a channel")
+    @Tool(name = "upsert_member_channel_permissions", description = "Creates or updates permission overwrite for a member on a channel", resultConverter = RawTextResult.class)
     public String upsertMemberChannelPermissions(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "Channel ID") String channelId,
@@ -162,7 +162,7 @@ public class ChannelPermissionService {
                 allowRaw, denyRaw, allowPermissions, denyPermissions, reason);
     }
 
-    @Tool(name = "delete_channel_permission_overwrite", description = "Deletes a permission overwrite for a role or member from a channel")
+    @Tool(name = "delete_channel_permission_overwrite", description = "Deletes a permission overwrite for a role or member from a channel", resultConverter = RawTextResult.class)
     public String deleteChannelPermissionOverwrite(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "Channel ID") String channelId,
