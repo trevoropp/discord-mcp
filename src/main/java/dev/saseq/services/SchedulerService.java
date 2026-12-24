@@ -69,6 +69,7 @@ public class SchedulerService implements DisposableBean {
         boolean noCount; // the sender said it should not count as a contact
         String rows = ""; // per-person values of a held bulk DM
         String overrideBlock = ""; // reason given for messaging someone the roster blocks
+        boolean bulk; // came from a bulk send: placeholders are filled in when it goes out, even for one person
     }
 
     private final JDA jda;
@@ -118,7 +119,7 @@ public class SchedulerService implements DisposableBean {
 
     /** Queues a DM held for quiet hours as a one-time job. Returns its ID. */
     private String holdDm(String userIds, String guildId, String text, String attachments, boolean silent, String rows,
-                          long releaseAt, String owner, boolean countsAsContact, String overrideBlock) {
+                          long releaseAt, String owner, boolean countsAsContact, String overrideBlock, boolean bulk) {
         Job j = new Job();
         j.kind = "message";
         j.channelId = "-";
@@ -138,6 +139,7 @@ public class SchedulerService implements DisposableBean {
         j.noCount = !countsAsContact;
         j.rows = rows == null ? "" : rows;
         j.overrideBlock = overrideBlock == null ? "" : overrideBlock;
+        j.bulk = bulk;
         add(j);
         return j.id;
     }
@@ -528,7 +530,7 @@ public class SchedulerService implements DisposableBean {
         DmGate.Options options = new DmGate.Options(guild, false, !j.noCount, j.overrideBlock.isEmpty() ? null : j.overrideBlock, null, true);
         String owner = j.owner.isEmpty() ? null : j.owner;
         String text = j.text.isEmpty() ? null : j.text;
-        if (j.userIds.contains(",")) {
+        if (j.userIds.contains(",") || j.bulk) {
             users.sendBulkPrivateMessage(j.userIds, guild, null, text, files, null, j.rows.isEmpty() ? null : j.rows, options, owner);
         } else {
             users.sendPrivateMessage(j.userIds, text, files, null, j.silent ? "true" : null, options.withGuild(null), owner);
@@ -597,7 +599,7 @@ public class SchedulerService implements DisposableBean {
             for (Job j : jobs.values()) {
                 lines.add(String.join("\t", j.id, j.kind, j.guildId, j.channelId, j.userIds, b64(j.text), b64(j.attachments),
                         j.silent ? "1" : "0", String.valueOf(j.nextRun), j.repeat, j.time, j.zone, String.valueOf(j.createdAt), j.status,
-                        b64(j.owner), j.held ? "1" : "0", j.noCount ? "1" : "0", b64(j.rows), b64(j.overrideBlock)));
+                        b64(j.owner), j.held ? "1" : "0", j.noCount ? "1" : "0", b64(j.rows), b64(j.overrideBlock), j.bulk ? "1" : "0"));
             }
             Path parent = file.toAbsolutePath().getParent();
             if (parent != null) {
@@ -646,6 +648,7 @@ public class SchedulerService implements DisposableBean {
                     j.noCount = "1".equals(f[16]);
                     j.rows = unb64(f[17]);
                     j.overrideBlock = unb64(f[18]);
+                    j.bulk = f.length > 19 && "1".equals(f[19]);
                 }
                 jobs.put(j.id, j);
             }

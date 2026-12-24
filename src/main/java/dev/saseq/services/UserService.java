@@ -231,7 +231,7 @@ public class UserService {
                 return "Not sent: " + gate.capText(who, verdict, options) + ".";
             }
             case HOLD_QUIET -> {
-                return gate.hold(userId, options, verdict, message, attachmentUrls, "true".equalsIgnoreCase(silent), null, owner);
+                return gate.hold(userId, options, verdict, message, attachmentUrls, "true".equalsIgnoreCase(silent), null, owner, false);
             }
             default -> { }
         }
@@ -426,7 +426,7 @@ public class UserService {
         List<String> skipped = new java.util.ArrayList<>();
         java.util.LinkedHashSet<String> heldIds = new java.util.LinkedHashSet<>();
         OutreachRules.Verdict heldVerdict = null;
-        String sample = texts.isEmpty() ? "" : "\nFirst message as it would be sent:\n" + texts.values().iterator().next();
+        java.util.Map<String, String> filled = new java.util.LinkedHashMap<>(texts);
         for (String id : new java.util.ArrayList<>(users.keySet())) {
             OutreachRules.Verdict v = gate.check(id, opts);
             String label = names.get(id) + " (" + id + ")";
@@ -453,6 +453,9 @@ public class UserService {
             }
         }
         String skippedNote = skipped.isEmpty() ? "" : "\nSkipped:\n" + String.join("\n", skipped);
+        // The sample is the message of someone who would actually get it: sent now, or held for later.
+        String sampleOf = !texts.isEmpty() ? texts.keySet().iterator().next() : heldIds.isEmpty() ? null : heldIds.iterator().next();
+        String sample = sampleOf == null || filled.get(sampleOf) == null ? "" : "\nFirst message as it would be sent:\n" + filled.get(sampleOf);
         if (preview) {
             return "Dry run, nothing sent. " + users.size() + " recipient(s)" + (users.isEmpty() ? "." : ":\n")
                     + users.keySet().stream().map(id -> "- " + names.get(id) + " (" + id + ")").collect(Collectors.joining("\n"))
@@ -482,7 +485,7 @@ public class UserService {
                 }
             }
             heldNote = "\n" + gate.hold(String.join(",", heldIds), opts, heldVerdict, message, attachmentUrls, false,
-                    heldRows.length() == 0 ? null : heldRows.toString(), owner);
+                    heldRows.length() == 0 ? null : heldRows.toString(), owner, true);
         }
 
         java.util.LinkedHashMap<String, java.util.concurrent.CompletableFuture<Message>> sends = new java.util.LinkedHashMap<>();
