@@ -171,7 +171,9 @@ public class UserService {
     @Tool(name = "send_private_message", description = "Send a private message to a specific user, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. To attach a file from your own workspace, send it to the bot first with: curl -sT ./file.png <bot address>/files/file.png, then pass the upload:... value it answers with. If the DM only needs acknowledging, use add_reaction with userId instead of sending a reply.")
     public String sendPrivateMessage(@ToolParam(description = "Discord user ID") String userId,
                                      @ToolParam(description = "Message content (may be empty when attachments are given)", required = false) String message,
-                                     @ToolParam(description = "Comma-separated URLs of files to attach", required = false) String attachmentUrls) {
+                                     @ToolParam(description = "Comma-separated file sources: URLs, Discord message links, or upload:... references", required = false) String attachmentUrls,
+                                     @ToolParam(description = "ID of a message in this DM to reply to, the way a person uses Reply", required = false) String replyToMessageId,
+                                     @ToolParam(description = "true = no push notification for this message", required = false) String silent) {
         if (userId == null || userId.isEmpty()) {
             throw new IllegalArgumentException("userId cannot be null");
         }
@@ -185,14 +187,21 @@ public class UserService {
             throw new IllegalArgumentException("User not found by userId");
         }
         var channel = user.openPrivateChannel().complete();
-        Message sentMessage;
+        net.dv8tion.jda.api.requests.restaction.MessageCreateAction action;
         if (files.isEmpty()) {
-            sentMessage = channel.sendMessage(message).complete();
+            action = channel.sendMessage(message);
         } else if (message == null || message.isBlank()) {
-            sentMessage = channel.sendFiles(files).complete();
+            action = channel.sendFiles(files);
         } else {
-            sentMessage = channel.sendMessage(message).addFiles(files).complete();
+            action = channel.sendMessage(message).addFiles(files);
         }
+        if (replyToMessageId != null && !replyToMessageId.isBlank()) {
+            action = action.setMessageReference(replyToMessageId.trim()).failOnInvalidReply(false);
+        }
+        if ("true".equalsIgnoreCase(silent)) {
+            action = action.setSuppressedNotifications(true);
+        }
+        Message sentMessage = action.complete();
         // Replying to someone means their pending DMs have been handled.
         dmInbox.markReadFromUser(userId);
         return "Message sent successfully. Message link: " + sentMessage.getJumpUrl();

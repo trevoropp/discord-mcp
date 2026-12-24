@@ -96,11 +96,12 @@ public class MessageService {
      * @param message   The content of the message to be sent.
      * @return A confirmation message with a link to the sent message.
      */
-    @Tool(name = "send_message", description = "Send a message to a specific channel, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. To attach a file from your own workspace, send it to the bot first with: curl -sT ./file.png <bot address>/files/file.png (the bot address is this MCP endpoint without /mcp), then pass the upload:... value it answers with. Give replyToMessageId to answer a specific message the way a person uses Reply, so it is clear what you are answering. If a message only needs acknowledging, use add_reaction instead of sending a reply.")
+    @Tool(name = "send_message", description = "Send a message to a specific channel, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. To attach a file from your own workspace, send it to the bot first with: curl -sT ./file.png <bot address>/files/file.png (the bot address is this MCP endpoint without /mcp), then pass the upload:... value it answers with. Give replyToMessageId to answer a specific message the way a person uses Reply, so it is clear what you are answering. To tag someone, write @ and their name as it shows in that server (@Madi Zubatch), a role (@Full Access) or a channel (#shift-swap): the bot turns it into a real tag when exactly one person or role has that name; <@userId> also works. silent=true delivers without a phone notification, for late-night or low-priority posts. If a message only needs acknowledging, use add_reaction instead of sending a reply.")
     public String sendMessage(@ToolParam(description = "Discord channel ID") String channelId,
                               @ToolParam(description = "Message content (may be empty when attachments are given)", required = false) String message,
                               @ToolParam(description = "Comma-separated file sources: URLs, Discord message links, or upload:... references", required = false) String attachmentUrls,
-                              @ToolParam(description = "ID of a message in this channel to reply to", required = false) String replyToMessageId) {
+                              @ToolParam(description = "ID of a message in this channel to reply to", required = false) String replyToMessageId,
+                              @ToolParam(description = "true = no push notification for this message", required = false) String silent) {
         if (channelId == null || channelId.isEmpty()) {
             throw new IllegalArgumentException("channelId cannot be null");
         }
@@ -113,6 +114,7 @@ public class MessageService {
         if (channel == null) {
             throw new IllegalArgumentException("Channel not found by channelId");
         }
+        message = resolveMentions(channel, message);
         net.dv8tion.jda.api.requests.restaction.MessageCreateAction action;
         if (files.isEmpty()) {
             action = channel.sendMessage(message);
@@ -123,6 +125,9 @@ public class MessageService {
         }
         if (isProvided(replyToMessageId)) {
             action = action.setMessageReference(replyToMessageId.trim()).failOnInvalidReply(false);
+        }
+        if ("true".equalsIgnoreCase(silent)) {
+            action = action.setSuppressedNotifications(true);
         }
         Message sentMessage = action.complete();
         return "Message sent successfully" + (files.isEmpty() ? "" : " with " + files.size() + " attachment(s)")
@@ -159,7 +164,7 @@ public class MessageService {
         if (messageById == null) {
             throw new IllegalArgumentException("Message not found by messageId");
         }
-        Message editedMessage = messageById.editMessage(newMessage).complete();
+        Message editedMessage = messageById.editMessage(resolveMentions(channel, newMessage)).complete();
         return "Message edited successfully. Message link: " + editedMessage.getJumpUrl();
     }
 
@@ -303,7 +308,7 @@ public class MessageService {
             thread = text.createThreadChannel(title).complete();
         }
         if (isProvided(message)) {
-            thread.sendMessage(message).complete();
+            thread.sendMessage(resolveMentions(thread, message)).complete();
         }
         return "Thread \"" + thread.getName() + "\" created. Thread ID (use as channelId): " + thread.getId();
     }
@@ -552,35 +557,140 @@ public class MessageService {
      * @param emoji     The emoji to add as a reaction (can be a Unicode character or a custom emoji string).
      * @return A confirmation message with a link to the message that was reacted to.
      */
-    @Tool(name = "add_reaction", description = "React to a message with an emoji. This is the cheap way to acknowledge: when a message needs no written answer (a thanks, an FYI, a confirmation, a photo that was received), react instead of replying so the sender and everyone else can see the bot saw it. Suggested: \uD83D\uDC40 seen and working on it, \u2705 done or confirmed, \uD83D\uDC4D acknowledged. For a server message give channelId and messageId. For a DM give userId and messageId instead of channelId; that also marks the person's DMs as read.")
+    @Tool(name = "add_reaction", description = "React to a message with emoji, the way a person does. Any emoji works: the character itself, a common name (thumbsup, eyes, heart, tada, fire, salute, pray, joy), this server's custom emoji by name, or <:name:id>. Several at once: separate them with spaces. Reacting is the cheap way to answer when no written reply is needed, so pick the emoji that says what a person would mean: \uD83D\uDC40 seen and looking into it, \u2705 done or confirmed, \uD83D\uDC4D ok or agreed, \u2764\uFE0F or \uD83D\uDE4F thanks, \uD83C\uDF89 congratulations, \uD83D\uDD25 or \uD83D\uDCAF great work, \uD83E\uDEE1 on it, \u23F3 in progress, \u2753 need more information, \uD83D\uDCDD logged, \uD83D\uDE02 that was funny, \uD83D\uDE22 sorry to hear it. For a server message give channelId and messageId. For a DM give userId and messageId instead of channelId; that also marks the person's DMs as read.")
     public String addReaction(@ToolParam(description = "Discord channel ID (omit when reacting to a DM)", required = false) String channelId,
                               @ToolParam(description = "Discord message ID") String messageId,
-                              @ToolParam(description = "Emoji: a Unicode emoji, or a custom emoji as <:name:id>") String emoji,
+                              @ToolParam(description = "One or more emoji separated by spaces: characters, names like thumbsup, custom emoji names, or <:name:id>") String emoji,
                               @ToolParam(description = "For a DM: the user ID of the person whose DM this is", required = false) String userId) {
         if (messageId == null || messageId.isEmpty()) {
             throw new IllegalArgumentException("messageId cannot be null");
-        }
-        if (emoji == null || emoji.isEmpty()) {
-            throw new IllegalArgumentException("emoji cannot be null");
         }
         boolean dm = !isProvided(channelId);
         if (dm && !isProvided(userId)) {
             throw new IllegalArgumentException("Give channelId for a server message, or userId for a DM");
         }
-        Emoji reaction = Emoji.fromFormatted(emoji.trim());
         if (dm) {
+            List<Emoji> reactions = EmojiResolver.parse(emoji, null, jda);
             User user = jda.retrieveUserById(userId.trim()).complete();
-            user.openPrivateChannel().complete().addReactionById(messageId.trim(), reaction).complete();
+            var channel = user.openPrivateChannel().complete();
+            for (Emoji reaction : reactions) {
+                channel.addReactionById(messageId.trim(), reaction).complete();
+            }
             // Reacting to someone's DM means it has been seen and handled.
             dmInbox.markReadFromUser(userId.trim());
-            return "Reacted " + emoji.trim() + " to the DM from " + user.getName() + ".";
+            return "Reacted " + shown(reactions) + " to the DM from " + user.getName() + ".";
         }
         MessageChannel channel = getMessageChannelById(channelId.trim());
         if (channel == null) {
             throw new IllegalArgumentException("Channel not found by channelId");
         }
-        channel.addReactionById(messageId.trim(), reaction).complete();
-        return "Reacted " + emoji.trim() + " in #" + channel.getName() + ".";
+        List<Emoji> reactions = EmojiResolver.parse(emoji, guildOf(channel), jda);
+        for (Emoji reaction : reactions) {
+            channel.addReactionById(messageId.trim(), reaction).complete();
+        }
+        return "Reacted " + shown(reactions) + " in #" + channel.getName() + ".";
+    }
+
+    private static String shown(List<Emoji> emoji) {
+        return emoji.stream().map(Emoji::getFormatted).collect(java.util.stream.Collectors.joining(" "));
+    }
+
+    private static Guild guildOf(MessageChannel channel) {
+        return channel instanceof net.dv8tion.jda.api.entities.channel.middleman.GuildChannel g ? g.getGuild() : null;
+    }
+
+    /**
+     * Turns {@code @Name}, {@code @Role} and {@code #channel} written as plain text into real
+     * Discord mentions, which is what happens when a person types them. A name is matched against
+     * server nicknames, display names and usernames (and role names), longest first, and only when
+     * exactly one person or role has it; anything already in mention form, and @everyone and
+     * @here, are left as written.
+     */
+    private String resolveMentions(MessageChannel channel, String text) {
+        Guild guild = guildOf(channel);
+        if (guild == null || text == null || (text.indexOf('@') < 0 && text.indexOf('#') < 0)) {
+            return text;
+        }
+        java.util.Map<String, String> people = new java.util.HashMap<>();
+        int longest = 0;
+        for (Member m : guild.getMembers()) {
+            for (String n : new String[] {m.getNickname(), m.getUser().getGlobalName(), m.getUser().getName()}) {
+                if (n == null || n.strip().length() < 3) {
+                    continue;
+                }
+                String key = n.strip().toLowerCase();
+                String mention = "<@" + m.getId() + ">";
+                String had = people.putIfAbsent(key, mention);
+                if (had != null && !had.equals(mention)) {
+                    people.put(key, ""); // two people share this name: leave it as text
+                }
+                longest = Math.max(longest, key.length());
+            }
+        }
+        for (Role r : guild.getRoles()) {
+            if (r.isPublicRole() || r.getName().length() < 3) {
+                continue;
+            }
+            String key = r.getName().toLowerCase();
+            if (!people.containsKey(key)) {
+                people.put(key, "<@&" + r.getId() + ">");
+                longest = Math.max(longest, key.length());
+            }
+        }
+        java.util.Map<String, String> channels = new java.util.HashMap<>();
+        for (net.dv8tion.jda.api.entities.channel.middleman.GuildChannel c : guild.getChannels()) {
+            if (c.getType().isMessage()) {
+                channels.putIfAbsent(c.getName().toLowerCase(), "<#" + c.getId() + ">");
+            }
+        }
+        return applyMentions(text, people, longest, channels);
+    }
+
+    /** The text with every recognised @name and #channel replaced; names map to "" when ambiguous. */
+    static String applyMentions(String text, java.util.Map<String, String> people, int longest,
+                                java.util.Map<String, String> channels) {
+        StringBuilder out = new StringBuilder();
+        String lower = text.toLowerCase();
+        int i = 0;
+        while (i < text.length()) {
+            char ch = text.charAt(i);
+            boolean startOk = i == 0 || !(Character.isLetterOrDigit(text.charAt(i - 1)) || text.charAt(i - 1) == '<');
+            if (ch == '@' && startOk) {
+                String found = null;
+                int foundLen = 0;
+                for (int len = Math.min(longest, text.length() - i - 1); len >= 3; len--) {
+                    int end = i + 1 + len;
+                    if (end < text.length() && Character.isLetterOrDigit(text.charAt(end))) {
+                        continue; // would cut a word in half
+                    }
+                    String hit = people.get(lower.substring(i + 1, end));
+                    if (hit != null) {
+                        found = hit;
+                        foundLen = len;
+                        break;
+                    }
+                }
+                if (found != null && !found.isEmpty()) {
+                    out.append(found);
+                    i += 1 + foundLen;
+                    continue;
+                }
+            } else if (ch == '#' && startOk) {
+                int end = i + 1;
+                while (end < text.length() && (Character.isLetterOrDigit(text.charAt(end)) || text.charAt(end) == '-' || text.charAt(end) == '_')) {
+                    end++;
+                }
+                String hit = end > i + 1 ? channels.get(lower.substring(i + 1, end)) : null;
+                if (hit != null) {
+                    out.append(hit);
+                    i = end;
+                    continue;
+                }
+            }
+            out.append(ch);
+            i++;
+        }
+        return out.toString();
     }
 
     /**
@@ -591,7 +701,7 @@ public class MessageService {
      * @param emoji     The emoji to remove from the message (can be a Unicode character or a custom emoji string).
      * @return A confirmation message with a link to the message.
      */
-    @Tool(name = "remove_reaction", description = "Remove a specified reaction (emoji) from a message")
+    @Tool(name = "remove_reaction", description = "Remove the bot's own reaction from a message. Emoji is given the same way as for add_reaction: the character, a common name, or a custom emoji name.")
     public String removeReaction(@ToolParam(description = "Discord channel ID") String channelId,
                                  @ToolParam(description = "Discord message ID") String messageId,
                                  @ToolParam(description = "Emoji (Unicode or string)") String emoji) {
@@ -613,7 +723,9 @@ public class MessageService {
         if (message == null) {
             throw new IllegalArgumentException("Message not found by messageId");
         }
-        message.removeReaction(Emoji.fromUnicode(emoji)).queue();
+        for (Emoji reaction : EmojiResolver.parse(emoji, guildOf(channel), jda)) {
+            message.removeReaction(reaction).complete();
+        }
         return "Removed reaction successfully. Message link: " + message.getJumpUrl();
     }
 
