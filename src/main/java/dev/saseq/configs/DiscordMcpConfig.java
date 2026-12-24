@@ -7,6 +7,7 @@ import dev.saseq.services.ReadingToolsService;
 import dev.saseq.services.TypingService;
 import dev.saseq.services.DmArchiveService;
 import dev.saseq.services.DmInboxService;
+import dev.saseq.services.PersonActionsService;
 import dev.saseq.services.PersonNotesService;
 import dev.saseq.services.MessageService;
 import dev.saseq.services.UserService;
@@ -62,6 +63,7 @@ public class DiscordMcpConfig {
                                              ReadingToolsService readingToolsService,
                                              FileToolsService fileToolsService,
                                              TypingService typingService,
+                                             PersonActionsService personActionsService,
                                              ToolUsageStats toolUsageStats) {
         ToolCallbackProvider provider = MethodToolCallbackProvider.builder().toolObjects(
                 discordService,
@@ -74,6 +76,7 @@ public class DiscordMcpConfig {
                 readingToolsService,
                 fileToolsService,
                 typingService,
+                personActionsService,
                 userService,
                 channelService,
                 categoryService,

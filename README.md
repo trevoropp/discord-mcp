@@ -342,6 +342,8 @@ Remote MCP Connector:
 >
 > **Files.** `view_attachment` delivers a picture as MCP image content (`spring.ai.mcp.server.tool-response-mime-type.view_attachment=image/jpeg`). To attach a file from an agent's workspace: `curl -sT ./chart.png https://<bot>/files/chart.png` answers `upload:<id>`, which is accepted wherever `attachmentUrls` is; uploads are kept for `UPLOAD_TTL_MINUTES` (default 120) in `UPLOAD_DIR` (default next to `INBOX_FILE`), 8 MB each.
 >
+> **Tags, replies and reactions.** In `send_message`, `@Name`, `@Role` and `#channel` written as text become real mentions when exactly one member or role has that name (nickname, display name or username); `replyToMessageId` replies to a message and `silent=true` suppresses the notification (both also on `send_private_message`). `add_reaction` takes any emoji: the character, a common name (`thumbsup`, `eyes`), a custom emoji name or `<:name:id>`, several per call.
+>
 > **Typing indicator.** The bot shows typing when someone DMs it, mentions it or replies to it, until it posts or reacts there or `TYPING_MAX_SECONDS` (default 60) pass. `TYPING_INDICATOR=off` disables the automatic behavior.
 >
 > **DM archive and notes.** Every DM in and out is appended to `DM_ARCHIVE_FILE` and person notes are kept in `NOTES_FILE` (both default to files next to `INBOX_FILE`). Notes are scoped to a server or `all`; scoping is a convention for agents, not access control.
@@ -367,6 +369,11 @@ Remote MCP Connector:
 - [`backfill_channel_archive`](): Copy older channel history from Discord into the archive
 - [`view_attachment`](): Returns a posted picture as an image the model can look at (resized JPEG)
 - [`read_attachment_text`](): Returns the contents of a posted text or CSV file
+- [`get_reactions`](): Who reacted to a message, and with what
+- [`list_pins`](): A channel's pinned messages
+- [`forward_message`](): Forward a message, files included, to another channel or a DM
+- [`list_threads`](): Active or closed threads of a channel or server
+- [`manage_thread`](): Rename, close, reopen, lock a thread, add or remove people
 - [`create_thread`](): Start a thread from a message or in a channel
 - [`pin_message`](): Pin or unpin a message
 - [`send_typing`](): Show the typing indicator while working on something long
