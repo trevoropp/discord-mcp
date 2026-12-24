@@ -63,6 +63,7 @@ public class ReadingToolsService {
                                CompactFormatter compact,
                                ChannelArchiveService archive,
                                DmArchiveService dmArchive,
+                               DmInboxService inbox,
                                @Value("${INBOX_FILE:}") String inboxFilePath) {
         this.jda = jda;
         this.compact = compact;
@@ -73,6 +74,7 @@ public class ReadingToolsService {
         this.journalFile = base == null ? null : base.resolveSibling("journal.txt");
         loadState();
         loadJournal();
+        inbox.setJournalProvider(this::latestJournal);
         System.out.println("Reading tools: " + places.size() + " reader place(s), " + journal.size() + " journal entr(ies)");
     }
 
@@ -458,6 +460,22 @@ public class ReadingToolsService {
     }
 
     // ---- journal ----
+
+    /** The newest journal notes about a server and its channels, newest last, each cut to 300 characters; rides along in wakes. */
+    public List<String> latestJournal(String guildId, int howMany) {
+        List<String> out = new ArrayList<>();
+        synchronized (journal) {
+            for (int i = journal.size() - 1; i >= 0 && out.size() < howMany; i--) {
+                Entry e = journal.get(i);
+                if (!e.guildId().equals(guildId)) {
+                    continue;
+                }
+                String line = renderEntry(e, true).substring(2).replace("\n    ", " ");
+                out.add(0, line.length() > 300 ? line.substring(0, 300) + "..." : line);
+            }
+        }
+        return out;
+    }
 
     @Tool(name = "journal_add", description = "Leave a short note of what you read, handled or decided, so later runs (yours or another agent's) can start from the note instead of re-reading the messages. Attach it to a channel (channelId), to a DM conversation (userId) or to a whole server (guildId only). Write one or two lines a colleague could act on: what happened, what you did, what is still open. catch_up shows the notes added since the reader's last look, and journal_read lists them. Not for lasting facts about a person (use save_person_note), and never phone numbers, addresses, SSNs or pay amounts.")
     public String journalAdd(@ToolParam(description = "The note, at most " + MAX_NOTE + " characters") String note,

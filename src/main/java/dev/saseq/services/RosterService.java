@@ -57,6 +57,7 @@ public class RosterService {
                          PersonNotesService notes,
                          DmArchiveService dmArchive,
                          ChannelArchiveService archive,
+                         DmInboxService inbox,
                          @Value("${INBOX_FILE:}") String inboxFilePath) {
         this.jda = jda;
         this.compact = compact;
@@ -66,6 +67,7 @@ public class RosterService {
         this.file = inboxFilePath == null || inboxFilePath.isBlank() ? null
                 : Path.of(inboxFilePath.trim()).resolveSibling("roster.txt");
         load();
+        inbox.setRosterProvider(this::fieldsOf);
         System.out.println("Roster: " + roster.size() + " person(s) on record");
     }
 
