@@ -394,6 +394,58 @@ class WakePathTest {
     }
 
     @Test
+    void aThanksWaitsForTheNextWakeAndAnEditIsFyi() throws Exception {
+        start();
+        User jo = person("510", "Jo");
+        receive(channelMessage(BATCHED_CHANNEL, "team-chat", jo, "ok thanks", false));
+        assertNoMoreRequests(0); // nothing to act on: it rides along with the next wake
+
+        Message post = channelMessage(FAST_CHANNEL, "shift-swap", jo, "I can cover Saturday", false);
+        receive(post);
+        Map<String, Object> body = awaitBody(1);
+        List<?> held = (List<?>) body.get("heldMessages");
+        assertEquals(1, held.size());
+        assertEquals("ok thanks", ((Map<?, ?>) held.get(0)).get("text"));
+        assertEquals("team-chat", ((Map<?, ?>) held.get(0)).get("channelName"));
+
+        // the same message edited: one more wake, labelled fyi, carrying the new text
+        when(post.getContentRaw()).thenReturn("I can cover Saturday and Sunday");
+        net.dv8tion.jda.api.events.message.MessageUpdateEvent edit = mock(net.dv8tion.jda.api.events.message.MessageUpdateEvent.class);
+        when(edit.getMessage()).thenReturn(post);
+        service.onMessageUpdate(edit);
+        Map<String, Object> edited = awaitBody(2);
+        assertEquals("message_edited", edited.get("type"));
+        assertEquals("fyi", edited.get("attention"));
+        assertEquals("edit", edited.get("attentionReason"));
+        assertEquals("I can cover Saturday and Sunday", edited.get("content"));
+        assertEquals(List.of(), edited.get("heldMessages"));
+
+        // an edit that changes nothing (Discord adding a link preview) wakes nobody
+        service.onMessageUpdate(edit);
+        assertNoMoreRequests(2);
+    }
+
+    @Test
+    void anEditInADigestChannelUpdatesTheDigestInsteadOfWaking() throws Exception {
+        start();
+        User kai = person("511", "Kai");
+        Message post = channelMessage(DIGEST_CHANNEL, "walker-chat", kai, "route 7 done", false);
+        receive(post);
+        when(post.getContentRaw()).thenReturn("route 7 and 8 done");
+        net.dv8tion.jda.api.events.message.MessageUpdateEvent edit = mock(net.dv8tion.jda.api.events.message.MessageUpdateEvent.class);
+        when(edit.getMessage()).thenReturn(post);
+        service.onMessageUpdate(edit);
+        assertNoMoreRequests(0);
+        assertEquals(1, service.digestHeld(GUILD));
+        service.releaseDueDigests(Long.MAX_VALUE);
+        Map<String, Object> digest = awaitBody(1);
+        List<?> lines = (List<?>) digest.get("messages");
+        assertEquals(1, lines.size());
+        assertTrue(String.valueOf(lines.get(0)).contains("route 7 and 8 done"));
+        assertTrue(String.valueOf(lines.get(0)).contains("(edited)"));
+    }
+
+    @Test
     void wakeNumbersContinueAfterARestart() throws Exception {
         start();
         User ivy = person("509", "Ivy");

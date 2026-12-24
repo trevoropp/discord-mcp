@@ -2174,7 +2174,8 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         lastAlertAt.put(routeGuildId, now);
         String text = "Heads up: the last " + failures + " pushes to the " + liveName(routeGuildId)
                 + " agent failed (" + reason + "). Messages there are not reaching the agent in real time."
-                + " DMs stay in the inbox and channel messages can still be swept.";
+                + " They are queued and retried for up to an hour (" + outbox.size(routeGuildId) + " waiting now);"
+                + " DMs also stay in the inbox.";
         try {
             jda.retrieveUserById(alertUserId)
                     .flatMap(User::openPrivateChannel)
