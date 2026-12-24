@@ -181,7 +181,7 @@ public class UserService {
      * @param message The content of the private message.
      * @return A confirmation message with a link to the sent message.
      */
-    @Tool(name = "send_private_message", description = "Send a private message to a specific user, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. To attach a file from your own workspace, send it to the bot first with: curl -sT ./file.png <bot address>/files/file.png, then pass the upload:... value it answers with. If the DM only needs acknowledging, use add_reaction with userId instead of sending a reply. A message over Discord's 2,000 character limit is sent as several messages, split at line breaks, so one call is enough for a long list. The bot keeps track of contacts for every agent together: a DM counts as a reply when the person wrote in the last hour or their latest message is still unanswered; anything else is an unprompted contact, counted per person per day (the result says how many they have had today). maxContacts skips the send when the person has already had that many today. countsAsContact=false is for a message that should not count (a confirmation they asked for, a lead or shop operations message). urgent=true sends now during the server's DM quiet hours and does not count. Without it, an unprompted DM during DM quiet hours (set_wake_options dmQuietHours, off by default) is held and goes out when they end; replies are never held. A person the roster marks as terminated, resigned or do_not_dm is not messaged unless overrideBlock gives a reason.")
+    @Tool(name = "send_private_message", description = "Send a private message to a specific user, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. To attach a file from your own workspace, send it to the bot first with: curl -sT ./file.png <bot address>/files/file.png, then pass the upload:... value it answers with. If the DM only needs acknowledging, use add_reaction with userId instead of sending a reply. A message over Discord's 2,000 character limit is sent as several messages, split at line breaks, so one call is enough for a long list. The bot keeps track of contacts for every agent together: a DM counts as a reply when the person wrote in the last hour or their latest message is still unanswered; anything else is an unprompted contact, counted per person per day (the result says how many they have had today). maxContacts skips the send when the person has already had that many today. countsAsContact=false is for a message that should not count (a confirmation they asked for, a lead or shop operations message). urgent=true sends now during the server's DM quiet hours and does not count. Without it, an unprompted DM during DM quiet hours (set_wake_options dmQuietHours, off by default) is held and goes out when they end; replies are never held. A person the roster marks as terminated, resigned or do_not_dm is not messaged unless overrideBlock gives a reason. For someone in several servers, the quiet hours and the clock for the daily count are those of the server that handles their DMs (DoorDash, then Amazon, Fleet, Black Sheep); pass guildId to use your own server's instead. The count itself and the roster block are per person, the same in every server.")
     public String sendPrivateMessage(@ToolParam(description = "Discord user ID") String userId,
                                      @ToolParam(description = "Message content (may be empty when attachments are given)", required = false) String message,
                                      @ToolParam(description = "Comma-separated file sources: URLs, Discord message links, or upload:... references", required = false) String attachmentUrls,
@@ -191,9 +191,21 @@ public class UserService {
                                      @ToolParam(description = "false = do not count this toward the person's unprompted contacts today", required = false) String countsAsContact,
                                      @ToolParam(description = "Do not send if the person has already had this many unprompted DMs today", required = false) String maxContacts,
                                      @ToolParam(description = "Reason for messaging someone the roster marks as terminated, resigned or do_not_dm", required = false) String overrideBlock,
-                                     @ToolParam(description = "Your agent name, recorded with the contact", required = false) String owner) {
+                                     @ToolParam(description = "Your agent name, recorded with the contact", required = false) String owner,
+                                     @ToolParam(description = "Your server: its DM quiet hours and clock apply (default: the server that handles this person's DMs)", required = false) String guildId) {
         return sendPrivateMessage(userId, message, attachmentUrls, replyToMessageId, silent,
-                DmGate.options(null, urgent, countsAsContact, overrideBlock, maxContacts), owner);
+                DmGate.options(knownGuild(guildId), urgent, countsAsContact, overrideBlock, maxContacts), owner);
+    }
+
+    /** A server ID given as an option, checked; null when none was given. */
+    private String knownGuild(String guildId) {
+        if (guildId == null || guildId.isBlank()) {
+            return null;
+        }
+        if (jda.getGuildById(guildId.trim()) == null) {
+            throw new IllegalArgumentException("Server not found by guildId");
+        }
+        return guildId.trim();
     }
 
     /** The plain send used inside the bot (approved messages and the like): default options. */

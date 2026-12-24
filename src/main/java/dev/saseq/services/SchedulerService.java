@@ -533,7 +533,7 @@ public class SchedulerService implements DisposableBean {
         if (j.userIds.contains(",") || j.bulk) {
             users.sendBulkPrivateMessage(j.userIds, guild, null, text, files, null, j.rows.isEmpty() ? null : j.rows, options, owner);
         } else {
-            users.sendPrivateMessage(j.userIds, text, files, null, j.silent ? "true" : null, options.withGuild(null), owner);
+            users.sendPrivateMessage(j.userIds, text, files, null, j.silent ? "true" : null, options, owner);
         }
     }
 
