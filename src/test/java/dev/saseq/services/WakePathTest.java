@@ -277,8 +277,10 @@ class WakePathTest {
         service.releaseDueDigests(Long.MAX_VALUE);
         Map<String, Object> digest = awaitBody(2);
         assertEquals("channel_digest", digest.get("type"));
-        assertEquals("fyi", digest.get("attention"));
+        assertEquals("fyi", digest.get("attention")); // ordinary talk in a digest channel
         assertEquals(2L, digest.get("messageCount"));
+        assertEquals(0L, digest.get("needsHandlingCount"));
+        assertEquals(List.of(), digest.get("needsHandling"));
         assertEquals(0L, digest.get("omitted"));
         List<?> lines = (List<?>) digest.get("messages");
         assertEquals(2, lines.size());
@@ -308,10 +310,30 @@ class WakePathTest {
         receive(channelMessage(FAST_CHANNEL, "shift-swap", eve, "thanks, see you Friday then", false));
         assertEquals("channel_message", awaitBody(2).get("type")); // quiet hours off: wakes as before
 
+        receive(channelMessage(BATCHED_CHANNEL, "team-chat", eve, "good night everyone", false));
+        assertNoMoreRequests(2); // quiet hours are off again, so this one is just waiting out the batched hold
+
+        service.settings().update(GUILD, null, now.minusHours(1).format(hm) + "-" + now.plusHours(1).format(hm), null, null, null);
+        receive(channelMessage(BATCHED_CHANNEL, "team-chat", eve, "see you all tomorrow", false));
         service.releaseDueDigests(Long.MAX_VALUE);
-        Map<String, Object> digest = awaitBody(3);
-        assertEquals("channel_digest", digest.get("type"));
-        assertEquals(1L, digest.get("messageCount"));
+        Map<String, Object> digest = null;
+        for (int i = 3; i <= 5 && digest == null; i++) { // the batched message above may arrive before or after
+            Map<String, Object> body = awaitBody(i);
+            if ("channel_digest".equals(body.get("type"))) {
+                digest = body;
+            }
+        }
+        assertTrue(digest != null, "no channel_digest arrived");
+        // A call-out held overnight still needs handling: the digest says so instead of calling it fyi.
+        assertEquals("respond", digest.get("attention"));
+        assertEquals(2L, digest.get("messageCount"));
+        assertEquals(1L, digest.get("needsHandlingCount"));
+        List<?> needs = (List<?>) digest.get("needsHandling");
+        assertEquals(1, needs.size());
+        assertTrue(String.valueOf(needs.get(0)).contains("calling out for tomorrow"));
+        List<?> ordinary = (List<?>) digest.get("messages");
+        assertEquals(1, ordinary.size());
+        assertTrue(String.valueOf(ordinary.get(0)).contains("see you all tomorrow"));
     }
 
     @Test

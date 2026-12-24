@@ -58,7 +58,8 @@ public class SchedulerService implements DisposableBean {
         String attachments; // "" when none
         boolean silent;
         long nextRun; // epoch millis
-        String repeat; // "" for once, else days as MON,TUE,...
+        String repeat; // "" for once, days as MON,TUE,..., or a monthly rule such as monthly:last-tue
+        String owner = ""; // which agent asked, echoed back in the events about this job
         String time; // HH:mm for repeating jobs
         String zone;
         long createdAt;
@@ -216,15 +217,16 @@ public class SchedulerService implements DisposableBean {
 
     // ---- tools ----
 
-    @Tool(name = "schedule_message", description = "Have the bot send a message later, or on a repeating schedule, with no agent run when it goes out. Give channelId, or userIds (comma-separated) for DMs, and the message. at is when: 2026-12-24T06:30 (local time), 06:30 (the next time it is 6:30), or +45 (minutes from now). repeat makes it recurring at that time of day: daily, weekdays, weekends, or days such as mon,wed,fri. timezone is a name like Pacific/Honolulu or America/Chicago (default: the bot's display timezone). silent=true sends without a phone notification. Tags (@Name, #channel) and bulk-DM placeholders ({first}, roster fields) work as usual. Files: pass URLs or Discord message links in attachmentUrls (store the file with store_file first; upload: references expire). Use this for fixed announcements and reminders, so no agent has to wake up just to post the same text. list_scheduled shows what is queued; cancel_scheduled stops one.")
+    @Tool(name = "schedule_message", description = "Have the bot send a message later, or on a repeating schedule, with no agent run when it goes out. Give channelId, or userIds (comma-separated) for DMs, and the message. at is when: 2026-12-24T06:30 (local time), 06:30 (the next time it is 6:30), or +45 (minutes from now). repeat makes it recurring at that time of day: daily, weekdays, weekends, days such as mon,wed,fri, or once a month: monthly:15 (a day of the month), monthly:last (its last day), monthly:1st-mon, monthly:last-tue or monthly:2nd-last-tue (a weekday counted from the start or the end of the month). timezone is a name like Pacific/Honolulu or America/Chicago (default: the bot's display timezone). silent=true sends without a phone notification. Tags (@Name, #channel) and bulk-DM placeholders ({first}, roster fields) work as usual. Scheduled messages can carry files: pass URLs or Discord message links in attachmentUrls (store the file with store_file first and use its link; upload: references expire). Use this for fixed announcements and reminders, so no agent has to wake up just to post the same text. list_scheduled shows what is queued; cancel_scheduled stops one.")
     public String scheduleMessage(@ToolParam(description = "The message to send") String message,
                                   @ToolParam(description = "When: 2026-12-24T06:30, 06:30, or +45") String at,
                                   @ToolParam(description = "Channel to post in", required = false) String channelId,
                                   @ToolParam(description = "Comma-separated user IDs to DM instead", required = false) String userIds,
-                                  @ToolParam(description = "daily, weekdays, weekends, or days such as mon,wed,fri (omit for one time)", required = false) String repeat,
+                                  @ToolParam(description = "daily, weekdays, weekends, days such as mon,wed,fri, or monthly:15 / monthly:last / monthly:1st-mon / monthly:last-tue / monthly:2nd-last-tue (omit for one time)", required = false) String repeat,
                                   @ToolParam(description = "Timezone name, e.g. Pacific/Honolulu or America/Chicago", required = false) String timezone,
                                   @ToolParam(description = "Files to attach: URLs or Discord message links", required = false) String attachmentUrls,
-                                  @ToolParam(description = "true = no push notification", required = false) String silent) {
+                                  @ToolParam(description = "true = no push notification", required = false) String silent,
+                                  @ToolParam(description = "Your agent or reader name; comes back as owner in scheduled_missed and scheduled_failed events", required = false) String owner) {
         if (message == null || message.isBlank()) {
             throw new IllegalArgumentException("message cannot be empty");
         }
@@ -238,8 +240,10 @@ public class SchedulerService implements DisposableBean {
         }
         ZoneId zone = zoneOf(timezone);
         long now = System.currentTimeMillis();
-        Set<DayOfWeek> days = parseRepeat(repeat);
+        boolean monthly = MonthlyRule.isMonthly(repeat);
+        Set<DayOfWeek> days = monthly ? EnumSet.noneOf(DayOfWeek.class) : parseRepeat(repeat);
         Job j = new Job();
+        j.owner = owner == null ? "" : owner.trim();
         j.kind = "message";
         j.channelId = toChannel ? channelId.trim() : "-";
         j.userIds = toPeople ? userIds.trim() : "-";
@@ -250,7 +254,13 @@ public class SchedulerService implements DisposableBean {
         j.zone = zone.getId();
         j.createdAt = now;
         j.status = "active";
-        if (days.isEmpty()) {
+        if (monthly) {
+            long first = parseWhen(at, zone, now);
+            LocalTime t = ZonedDateTime.ofInstant(Instant.ofEpochMilli(first), zone).toLocalTime().withSecond(0).withNano(0);
+            j.repeat = MonthlyRule.parse(repeat);
+            j.time = t.toString();
+            j.nextRun = MonthlyRule.next(j.repeat, t, zone, now);
+        } else if (days.isEmpty()) {
             j.repeat = "";
             j.time = "";
             j.nextRun = parseWhen(at, zone, now);
@@ -265,7 +275,7 @@ public class SchedulerService implements DisposableBean {
             j.nextRun = nextOccurrence(days, t, zone, now);
         }
         add(j);
-        return "Scheduled #" + j.id + ": " + (days.isEmpty() ? "once, " : "repeating (" + j.repeat.toLowerCase() + "), next ")
+        return "Scheduled #" + j.id + ": " + (j.repeat.isEmpty() ? "once, " : "repeating (" + j.repeat.toLowerCase() + "), next ")
                 + show(j.nextRun, j.zone) + ". cancel_scheduled " + j.id + " stops it.";
     }
 
@@ -275,7 +285,8 @@ public class SchedulerService implements DisposableBean {
                            @ToolParam(description = "Server whose agent is woken") String guildId,
                            @ToolParam(description = "Channel this concerns", required = false) String channelId,
                            @ToolParam(description = "Person this concerns", required = false) String userId,
-                           @ToolParam(description = "Timezone name (default: the bot's)", required = false) String timezone) {
+                           @ToolParam(description = "Timezone name (default: the bot's)", required = false) String timezone,
+                           @ToolParam(description = "Your agent or reader name; comes back as owner in the reminder event, so the right agent picks it up when several share a server", required = false) String owner) {
         if (note == null || note.isBlank()) {
             throw new IllegalArgumentException("note cannot be empty");
         }
@@ -285,6 +296,7 @@ public class SchedulerService implements DisposableBean {
         ZoneId zone = zoneOf(timezone);
         long now = System.currentTimeMillis();
         Job j = new Job();
+        j.owner = owner == null ? "" : owner.trim();
         j.kind = "reminder";
         j.guildId = guildId.trim();
         j.channelId = channelId == null || channelId.isBlank() ? "-" : channelId.trim();
@@ -310,7 +322,8 @@ public class SchedulerService implements DisposableBean {
                              @ToolParam(description = "What you asked and what to do if there is no answer") String note,
                              @ToolParam(description = "Watch for their post in this channel instead of a DM", required = false) String channelId,
                              @ToolParam(description = "Server whose agent is woken (default: the channel's, or the one that handles this person's DMs)", required = false) String guildId,
-                             @ToolParam(description = "Timezone name (default: the bot's)", required = false) String timezone) {
+                             @ToolParam(description = "Timezone name (default: the bot's)", required = false) String timezone,
+                             @ToolParam(description = "Your agent or reader name; comes back as owner in the no_reply event, so the right agent picks it up when several share a server", required = false) String owner) {
         if (userId == null || userId.isBlank()) {
             throw new IllegalArgumentException("userId cannot be empty");
         }
@@ -320,6 +333,7 @@ public class SchedulerService implements DisposableBean {
         ZoneId zone = zoneOf(timezone);
         long now = System.currentTimeMillis();
         Job j = new Job();
+        j.owner = owner == null ? "" : owner.trim();
         j.kind = "await";
         j.userIds = userId.trim();
         j.channelId = channelId == null || channelId.isBlank() ? "-" : channelId.trim();
@@ -440,7 +454,9 @@ public class SchedulerService implements DisposableBean {
             push(j, "scheduled_failed", Map.of("error", String.valueOf(ex.getMessage())));
         }
         synchronized (jobs) {
-            if (!j.repeat.isEmpty() && j.status.equals("active")) {
+            if (MonthlyRule.isMonthly(j.repeat) && j.status.equals("active")) {
+                j.nextRun = MonthlyRule.next(j.repeat, LocalTime.parse(j.time), ZoneId.of(j.zone), now);
+            } else if (!j.repeat.isEmpty() && j.status.equals("active")) {
                 Set<DayOfWeek> days = EnumSet.noneOf(DayOfWeek.class);
                 for (String d : j.repeat.split(",")) {
                     days.add(DayOfWeek.valueOf(d));
@@ -482,6 +498,7 @@ public class SchedulerService implements DisposableBean {
         }
         Map<String, Object> f = new LinkedHashMap<>();
         f.put("jobId", j.id);
+        f.put("owner", j.owner == null || j.owner.isEmpty() ? null : j.owner);
         f.put("note", j.text.length() > 800 ? j.text.substring(0, 800) + "..." : j.text);
         f.put("channelId", j.channelId.equals("-") ? null : j.channelId);
         f.put("channelName", j.channelId.equals("-") ? null : channelName(j.channelId));
@@ -524,7 +541,8 @@ public class SchedulerService implements DisposableBean {
             lines.add("counter\t" + counter);
             for (Job j : jobs.values()) {
                 lines.add(String.join("\t", j.id, j.kind, j.guildId, j.channelId, j.userIds, b64(j.text), b64(j.attachments),
-                        j.silent ? "1" : "0", String.valueOf(j.nextRun), j.repeat, j.time, j.zone, String.valueOf(j.createdAt), j.status));
+                        j.silent ? "1" : "0", String.valueOf(j.nextRun), j.repeat, j.time, j.zone, String.valueOf(j.createdAt), j.status,
+                        b64(j.owner)));
             }
             Path parent = file.toAbsolutePath().getParent();
             if (parent != null) {
@@ -567,6 +585,7 @@ public class SchedulerService implements DisposableBean {
                 j.zone = f[11];
                 j.createdAt = Long.parseLong(f[12]);
                 j.status = f[13];
+                j.owner = f.length > 14 ? unb64(f[14]) : "";
                 jobs.put(j.id, j);
             }
         } catch (Exception ex) {

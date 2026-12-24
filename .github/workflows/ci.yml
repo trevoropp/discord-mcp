@@ -17,3 +17,19 @@ jobs:
           cache: maven
       - name: Compile and run tests
         run: mvn -B -ntp verify
+
+  container:
+    # Builds the same image that is deployed and runs the picture and PDF self-check inside it,
+    # so a missing library in the runtime image is found here and not in production.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t discord-mcp-ci .
+      - name: Picture and PDF self-check in the image
+        run: >
+          docker run --rm --entrypoint java discord-mcp-ci
+          -Djava.awt.headless=true
+          -cp app.jar
+          -Dloader.main=dev.saseq.services.FileSmoke
+          org.springframework.boot.loader.launch.PropertiesLauncher

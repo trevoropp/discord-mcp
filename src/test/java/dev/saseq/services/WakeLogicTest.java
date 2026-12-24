@@ -11,6 +11,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -159,10 +160,11 @@ class WakeLogicTest {
     void digestBufferSurvivesARestartAndReplacesEdits() throws Exception {
         Path file = Files.createTempDirectory("wake-digest").resolve("wake-digest.txt");
         WakeDigest digest = new WakeDigest(file);
-        digest.add("g1", new WakeDigest.Line("c1", "team-chat", "m1", "u1", "Ana", 1000, "first\tdraft\nline two", 0, false), 9000);
-        digest.add("g1", new WakeDigest.Line("c1", "team-chat", "m2", "u2", "Ben", 2000, "second", 2, false), 5000);
-        assertTrue(digest.replaceIfHeld("g1", new WakeDigest.Line("c1", "team-chat", "m1", "u1", "Ana", 1000, "first, corrected", 0, true)));
-        assertFalse(digest.replaceIfHeld("g1", new WakeDigest.Line("c1", "team-chat", "m9", "u1", "Ana", 1000, "x", 0, true)));
+        digest.add("g1", new WakeDigest.Line("c1", "attendance", "m1", "u1", "Ana", 1000, "first\tdraft\nline two", 0, false, true), 9000);
+        digest.add("g1", new WakeDigest.Line("c2", "team-chat", "m2", "u2", "Ben", 2000, "second", 2, false, false), 5000);
+        // an edit replaces the text but keeps that the original needed handling
+        assertTrue(digest.replaceIfHeld("g1", new WakeDigest.Line("c1", "attendance", "m1", "u1", "Ana", 5555, "first, corrected", 0, true, false)));
+        assertFalse(digest.replaceIfHeld("g1", new WakeDigest.Line("c1", "attendance", "m9", "u1", "Ana", 1000, "x", 0, true, false)));
         assertTrue(digest.dueGuilds(4999).isEmpty());
         assertEquals(List.of("g1"), digest.dueGuilds(5000)); // the earliest due time wins
 
@@ -172,9 +174,84 @@ class WakeLogicTest {
         List<WakeDigest.Line> lines = reloaded.take("g1");
         assertEquals("first, corrected", lines.get(0).text());
         assertTrue(lines.get(0).edited());
+        assertTrue(lines.get(0).respond());
+        assertEquals(1000L, lines.get(0).at());
+        assertFalse(lines.get(1).respond());
         assertEquals(2, lines.get(1).files());
         assertEquals(0, reloaded.size("g1"));
         assertTrue(new WakeDigest(file).dueGuilds(Long.MAX_VALUE).isEmpty());
+    }
+
+    // ---- monthly schedules ----
+
+    @Test
+    void monthlyRepeatsAreReadFromPlainWording() {
+        assertEquals("monthly:15", MonthlyRule.parse("monthly:15"));
+        assertEquals("monthly:1", MonthlyRule.parse("Monthly on the 1st"));
+        assertEquals("monthly:last", MonthlyRule.parse("monthly:last"));
+        assertEquals("monthly:last", MonthlyRule.parse("monthly last day"));
+        assertEquals("monthly:last-tue", MonthlyRule.parse("monthly: last Tuesday"));
+        assertEquals("monthly:2nd-last-tue", MonthlyRule.parse("monthly:2nd-last-tue"));
+        assertEquals("monthly:2nd-last-tue", MonthlyRule.parse("monthly second to last tuesday"));
+        assertEquals("monthly:1st-mon", MonthlyRule.parse("monthly:first monday"));
+        assertEquals("monthly:3rd-fri", MonthlyRule.parse("monthly:3rd-fri"));
+        assertTrue(MonthlyRule.isMonthly(" Monthly:15"));
+        assertFalse(MonthlyRule.isMonthly("weekdays"));
+        assertFalse(MonthlyRule.isMonthly(null));
+        assertThrows(IllegalArgumentException.class, () -> MonthlyRule.parse("monthly"));
+        assertThrows(IllegalArgumentException.class, () -> MonthlyRule.parse("monthly:32"));
+        assertThrows(IllegalArgumentException.class, () -> MonthlyRule.parse("monthly:sometimes"));
+        assertThrows(IllegalArgumentException.class, () -> MonthlyRule.parse("monthly:3rd-last-tue"));
+    }
+
+    @Test
+    void monthlyRepeatsLandOnTheRightDay() {
+        java.time.LocalTime nine = java.time.LocalTime.of(9, 0);
+        // December 2026: the 1st is a Tuesday, the last Tuesday is the 29th, the second-to-last the 22nd
+        assertEquals(at(29, 9, 0), MonthlyRule.next("monthly:last-tue", nine, HST, at(23, 10, 0)));
+        assertEquals(at(22, 9, 0), MonthlyRule.next("monthly:2nd-last-tue", nine, HST, at(1, 0, 0)));
+        assertEquals(at(7, 9, 0), MonthlyRule.next("monthly:1st-mon", nine, HST, at(1, 0, 0)));
+        assertEquals(at(31, 9, 0), MonthlyRule.next("monthly:last", nine, HST, at(23, 10, 0)));
+        assertEquals(at(15, 9, 0), MonthlyRule.next("monthly:15", nine, HST, at(15, 8, 59)));
+        // already past this month's: January 2027 (the last Tuesday is the 26th; the 15th is the 15th)
+        long jan26 = ZonedDateTime.of(2027, 1, 26, 9, 0, 0, 0, HST).toInstant().toEpochMilli();
+        assertEquals(jan26, MonthlyRule.next("monthly:last-tue", nine, HST, at(29, 9, 0)));
+        long jan15 = ZonedDateTime.of(2027, 1, 15, 9, 0, 0, 0, HST).toInstant().toEpochMilli();
+        assertEquals(jan15, MonthlyRule.next("monthly:15", nine, HST, at(15, 9, 0)));
+        // the 31st in a 28-day month is its last day
+        long feb28 = ZonedDateTime.of(2027, 2, 28, 9, 0, 0, 0, HST).toInstant().toEpochMilli();
+        long jan31 = ZonedDateTime.of(2027, 1, 31, 9, 0, 0, 0, HST).toInstant().toEpochMilli();
+        assertEquals(feb28, MonthlyRule.next("monthly:31", nine, HST, jan31));
+        // a 5th Monday: December 2026 has none (Mondays are 7, 14, 21, 28), so it waits for March 2027
+        long mar29 = ZonedDateTime.of(2027, 3, 29, 9, 0, 0, 0, HST).toInstant().toEpochMilli();
+        assertEquals(mar29, MonthlyRule.next("monthly:5th-mon", nine, HST, at(1, 0, 0)));
+    }
+
+    // ---- tool usage ----
+
+    @Test
+    void toolUsageSurvivesARestartAndAddsUpByDay() throws Exception {
+        Path file = Files.createTempDirectory("tool-usage").resolve("tool-usage.txt");
+        UsageLedger ledger = new UsageLedger(file);
+        ledger.add("2026-12-22", "read_messages", 4000, 200, false);
+        ledger.add("2026-12-23", "read_messages", 6000, 300, false);
+        ledger.add("2026-12-23", "read_messages", 0, 50, true);
+        ledger.add("2026-12-23", "search_all", 900, 20, false);
+        ledger.save(null);
+
+        UsageLedger reloaded = new UsageLedger(file);
+        assertEquals("2026-12-22", reloaded.firstDay());
+        long[] reads = reloaded.totals("2026-12-22").get("read_messages");
+        assertEquals(3L, reads[0]);      // calls
+        assertEquals(10000L, reads[1]);  // bytes
+        assertEquals(1L, reads[3]);      // errors
+        assertEquals(6000L, reads[4]);   // largest single response
+        assertEquals(2L, reloaded.totals("2026-12-23").get("read_messages")[0]); // today only
+        assertEquals(6900L, reloaded.byDay("2026-12-22").get("2026-12-23")[1]);
+        reloaded.save("2026-12-23"); // older days are dropped
+        assertEquals("2026-12-23", new UsageLedger(file).firstDay());
+        reloaded.clear();
+        assertNull(new UsageLedger(file).firstDay());
     }
 
     // ---- retry queue ----

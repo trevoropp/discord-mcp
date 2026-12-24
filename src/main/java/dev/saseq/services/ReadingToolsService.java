@@ -257,14 +257,23 @@ public class ReadingToolsService {
 
     // ---- catch up ----
 
-    @Tool(name = "catch_up", description = "Read only what is new since you last looked, so nothing is read twice. Give reader, a short fixed name for you or your routine (for example amazon-discord or dd-night-wrap): the bot remembers each reader's place separately. Then give exactly one of channelId (one channel with its threads), userId (your DM conversation with that person) or guildId (every channel in a server, grouped by channel). Returns the journal notes left since your last look, then the new messages, and moves your place forward. The first time for a channel or DM you get the latest 30 messages; the first time for a server you get the last 24 hours. Long results are cut at maxChars and say how much remains: call again to continue from there. Files are shown by name with the message ID; open them with view_attachment. peek=true reads without moving your place. Before you finish, leave a one- or two-line journal_add of what mattered, so your next look starts from that note.", resultConverter = RawTextResult.class)
+    @Tool(name = "catch_up", description = "Read only what is new since you last looked, so nothing is read twice. Give reader, a short fixed name for you or your routine (for example amazon-discord or dd-night-wrap): the bot remembers each reader's place separately. Then give exactly one of channelId (one channel with its threads), userId (your DM conversation with that person) or guildId (every channel in a server, grouped by channel). Returns the journal notes left since your last look, then the new messages, and moves your place forward. The first time for a channel or DM you get the latest 30 messages; the first time for a server you get the last 24 hours. Long results are cut at maxChars and say how much remains: call again to continue from there. Files are shown by name with the message ID; open them with view_attachment. peek=true reads without moving your place (use it to look with a reader name whose place you must not move; a routine reading under its own name should not use it, or it sees the same messages every run). With guildId, excludeChannelIds leaves out channels you do not want (the bot's DM-log channels are never included). Before you finish, leave a one- or two-line journal_add of what mattered, so your next look starts from that note.", resultConverter = RawTextResult.class)
     public String catchUp(@ToolParam(description = "Your fixed reader name, e.g. amazon-discord") String reader,
                           @ToolParam(description = "One channel (with its threads)", required = false) String channelId,
                           @ToolParam(description = "The DM conversation with this user ID", required = false) String userId,
                           @ToolParam(description = "A whole server, grouped by channel", required = false) String guildId,
                           @ToolParam(description = "Size limit of the reply in characters (default 20000, max 100000)", required = false) String maxChars,
                           @ToolParam(description = "true = do not move your place", required = false) String peek,
-                          @ToolParam(description = "true = do not shorten long messages", required = false) String verbose) {
+                          @ToolParam(description = "true = do not shorten long messages", required = false) String verbose,
+                          @ToolParam(description = "With guildId: comma-separated channel IDs to leave out (their threads too)", required = false) String excludeChannelIds) {
+        java.util.Set<String> excluded = new java.util.HashSet<>();
+        if (excludeChannelIds != null) {
+            for (String id : excludeChannelIds.split(",")) {
+                if (!id.isBlank()) {
+                    excluded.add(id.trim());
+                }
+            }
+        }
         String who = reader == null ? "" : reader.trim().toLowerCase();
         if (who.isEmpty() || who.contains("\t")) {
             throw new IllegalArgumentException("reader is required: a short fixed name such as amazon-discord");
@@ -347,7 +356,8 @@ public class ReadingToolsService {
             } else {
                 long start = first ? TimeUtil.getDiscordTimestamp(System.currentTimeMillis() - 24L * 60 * 60 * 1000) : place.lastId();
                 for (ChannelArchiveService.Rec r : archive.after(start)) {
-                    if (guildId.trim().equals(r.guildId())) {
+                    if (guildId.trim().equals(r.guildId()) && !excluded.contains(r.channelId())
+                            && (r.parentId() == null || !excluded.contains(r.parentId()))) {
                         recs.add(r);
                     }
                 }

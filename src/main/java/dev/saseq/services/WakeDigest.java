@@ -20,8 +20,13 @@ public final class WakeDigest {
 
     public static final int MAX_LINES = 400;
 
+    /**
+     * {@code respond}: this message would have woken the agent with attention "respond" had it not
+     * been held (a post in a fast channel such as attendance, or one that looks addressed to the
+     * bot), so it needs handling when the digest arrives, not just reading.
+     */
     public record Line(String channelId, String channelName, String messageId, String userId, String from,
-                       long at, String text, int files, boolean edited) {}
+                       long at, String text, int files, boolean edited, boolean respond) {}
 
     private final Map<String, List<Line>> held = new HashMap<>();
     private final Map<String, Long> dueAt = new HashMap<>();
@@ -57,8 +62,11 @@ public final class WakeDigest {
             return false;
         }
         for (int i = 0; i < lines.size(); i++) {
-            if (lines.get(i).messageId().equals(line.messageId())) {
-                lines.set(i, line);
+            Line held = lines.get(i);
+            if (held.messageId().equals(line.messageId())) {
+                // an edit keeps whether the original needed handling
+                lines.set(i, new Line(line.channelId(), line.channelName(), line.messageId(), line.userId(), line.from(),
+                        held.at(), line.text(), line.files(), line.edited(), held.respond() || line.respond()));
                 save();
                 return true;
             }
@@ -126,7 +134,8 @@ public final class WakeDigest {
             for (Map.Entry<String, List<Line>> e : held.entrySet()) {
                 for (Line l : e.getValue()) {
                     out.add(String.join("\t", "line", e.getKey(), l.channelId(), b64(l.channelName()), l.messageId(), l.userId(),
-                            b64(l.from()), String.valueOf(l.at()), b64(l.text()), String.valueOf(l.files()), l.edited() ? "1" : "0"));
+                            b64(l.from()), String.valueOf(l.at()), b64(l.text()), String.valueOf(l.files()), l.edited() ? "1" : "0",
+                            l.respond() ? "1" : "0"));
                 }
             }
             Path parent = file.toAbsolutePath().getParent();
@@ -150,9 +159,10 @@ public final class WakeDigest {
                 String[] f = raw.split("\t", -1);
                 if (f.length == 3 && f[0].equals("due")) {
                     dueAt.put(f[1], Long.parseLong(f[2]));
-                } else if (f.length == 11 && f[0].equals("line")) {
+                } else if ((f.length == 11 || f.length == 12) && f[0].equals("line")) {
                     held.computeIfAbsent(f[1], k -> new ArrayList<>()).add(new Line(f[2], unb64(f[3]), f[4], f[5], unb64(f[6]),
-                            Long.parseLong(f[7]), unb64(f[8]), Integer.parseInt(f[9]), f[10].equals("1")));
+                            Long.parseLong(f[7]), unb64(f[8]), Integer.parseInt(f[9]), f[10].equals("1"),
+                            f.length == 12 && f[11].equals("1")));
                 }
             }
         } catch (Exception ex) {
