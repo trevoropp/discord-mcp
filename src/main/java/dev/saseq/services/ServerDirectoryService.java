@@ -43,10 +43,12 @@ import java.util.Set;
  * files in the server's private media channel (the channel whose name ends with
  * {@code MEDIA_CHANNEL_SUFFIX}, default {@code announcer-media}).
  *
- * It also pushes structure and people events to the server's agent webhook: {@code channel_created},
- * {@code channel_renamed}, {@code channel_deleted}, {@code server_renamed}, {@code member_joined},
- * {@code member_left}, and {@code reaction_added} when someone answers one of the bot's own
- * messages with a decision emoji ({@code WEBHOOK_REACTION_EMOJIS}, default check mark and cross).
+ * It also pushes structure events to the server's agent webhook: {@code channel_created},
+ * {@code channel_renamed}, {@code channel_deleted}, and {@code server_renamed}. {@code member_joined}
+ * and {@code member_left} are kept, but held and included in the next real push rather than waking
+ * an agent by themselves. {@code reaction_added} is still pushed when someone answers one of the
+ * bot's own messages with a decision emoji ({@code WEBHOOK_REACTION_EMOJIS}, default check mark
+ * and cross), because that reaction is an approve/decline.
  * In a server channel only approvers count: anyone listed in {@code WEBHOOK_APPROVER_IDS}, anyone
  * holding the role named by {@code WEBHOOK_APPROVER_ROLE} (default "Full Access"), administrators
  * and the owner. In a DM the person the bot wrote to always counts.
@@ -87,7 +89,7 @@ public class ServerDirectoryService extends ListenerAdapter {
         List<String> emojis = csv(reactionEmojis);
         decisionEmojis.addAll(emojis.isEmpty() ? List.of("✅", "❌") : emojis);
         jda.addEventListener(this);
-        System.out.println("Server directory: change, member and reaction events on; media channels end with '"
+        System.out.println("Server directory: change, member and reaction events on; member join/leave held until the next push; media channels end with '"
                 + this.mediaSuffix + "'; " + approverIds.size() + " approver ID(s) plus role '" + this.approverRole + "'");
     }
 
@@ -167,19 +169,20 @@ public class ServerDirectoryService extends ListenerAdapter {
                 out.append("\n");
             }
         }
-        out.append("(@mentions of the bot and urgent keywords push from every channel; watched channels push every message)");
+        out.append("(@mentions of the bot, replies to the bot, and urgent keywords push from every channel; watched channels push every message)");
         return out.toString();
     }
 
-    @Tool(name = "set_channel_watch", description = "Add, change or remove watched channels. In a watched channel every human message is pushed to that server's agent webhook with no @mention needed (threads follow their parent channel). mode=fast pushes each sender's messages after a short hold, for channels where a reply is time-sensitive (attendance, shift swaps). mode=batched waits until the channel has been quiet for about 2 minutes (5 minutes at most) and pushes the whole exchange as one event, which costs far fewer agent runs in busy channels. mode=off stops watching. The setting is saved and survives restarts. @mentions and urgent keywords always push at once from any channel, watched or not. Use list_servers to see current settings.")
+    @Tool(name = "set_channel_watch", description = "Add, change or remove watched channels. In a watched channel every human message reaches that server's agent with no @mention needed (threads follow their parent channel). mode=fast pushes each sender's messages after a short hold, for channels where a reply is time-sensitive (attendance, shift swaps, delivery issues). mode=batched waits until the channel has been quiet for about 2 minutes (5 minutes at most) and pushes the whole exchange as one event. mode=slow is for channels that are mostly people talking to each other: it waits for 10 quiet minutes (30 at most), but a message that looks addressed to the bot (a question, a request, the bot's name) goes out at once together with what was held. mode=off stops watching. The setting is saved and survives restarts. @mentions, replies to the bot and urgent keywords always push at once from any channel, watched or not. Use list_servers to see current settings and get_push_stats to see what each channel costs.")
     public String setChannelWatch(@ToolParam(description = "Comma-separated channel IDs") String channelIds,
-                                  @ToolParam(description = "fast, batched or off") String mode) {
+                                  @ToolParam(description = "fast, batched, slow or off") String mode) {
         if (channelIds == null || channelIds.isBlank()) {
             throw new IllegalArgumentException("channelIds cannot be empty");
         }
         String m = mode == null ? "" : mode.trim().toLowerCase();
-        if (!m.equals(DmInboxService.MODE_FAST) && !m.equals(DmInboxService.MODE_BATCHED) && !m.equals("off")) {
-            throw new IllegalArgumentException("mode must be fast, batched or off");
+        if (!m.equals(DmInboxService.MODE_FAST) && !m.equals(DmInboxService.MODE_BATCHED)
+                && !m.equals(DmInboxService.MODE_SLOW) && !m.equals("off")) {
+            throw new IllegalArgumentException("mode must be fast, batched, slow or off");
         }
         List<String> ids = new ArrayList<>();
         List<String> lines = new ArrayList<>();
@@ -415,7 +418,7 @@ public class ServerDirectoryService extends ListenerAdapter {
         f.put("displayName", user.getGlobalName() != null ? user.getGlobalName() : user.getName());
         f.put("isBot", user.isBot());
         f.put("memberCount", event.getGuild().getMemberCount());
-        push(event.getGuild(), "member_joined", f);
+        hold(event.getGuild(), "member_joined", f);
     }
 
     @Override
@@ -430,7 +433,7 @@ public class ServerDirectoryService extends ListenerAdapter {
         f.put("roles", member == null ? List.of() : member.getRoles().stream().map(Role::getName).toList());
         f.put("isBot", user.isBot());
         f.put("memberCount", event.getGuild().getMemberCount());
-        push(event.getGuild(), "member_left", f);
+        hold(event.getGuild(), "member_left", f);
     }
 
     // ---- reactions on the bot's own messages ----
@@ -505,7 +508,31 @@ public class ServerDirectoryService extends ListenerAdapter {
         });
     }
 
-    private boolean isApprover(Member member) {
+    /** True when this person is a configured approver, or an owner, administrator or approver-role holder in any server the bot is in. */
+    public boolean isApproverUser(String userId) {
+        if (userId == null || userId.isBlank()) {
+            return false;
+        }
+        if (approverIds.contains(userId.trim())) {
+            return true;
+        }
+        for (Guild guild : jda.getGuilds()) {
+            try {
+                Member member = guild.getMemberById(userId.trim());
+                if (member == null) {
+                    member = guild.retrieveMemberById(userId.trim()).complete();
+                }
+                if (member != null && isApprover(member)) {
+                    return true;
+                }
+            } catch (Exception ex) {
+                // not a member of this server
+            }
+        }
+        return false;
+    }
+
+    public boolean isApprover(Member member) {
         if (approverIds.contains(member.getId()) || member.isOwner() || member.hasPermission(Permission.ADMINISTRATOR)) {
             return true;
         }
@@ -525,6 +552,14 @@ public class ServerDirectoryService extends ListenerAdapter {
             inbox.pushEvent(guild.getId(), type, f);
         } catch (Exception ex) {
             System.err.println("Could not push " + type + " for " + guild.getName() + ": " + ex.getMessage());
+        }
+    }
+
+    private void hold(Guild guild, String type, Map<String, Object> f) {
+        try {
+            inbox.holdMemberEvent(guild.getId(), type, f);
+        } catch (Exception ex) {
+            System.err.println("Could not hold " + type + " for " + guild.getName() + ": " + ex.getMessage());
         }
     }
 }

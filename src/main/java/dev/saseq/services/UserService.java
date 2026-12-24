@@ -28,11 +28,17 @@ public class UserService {
     @Value("${DISCORD_GUILD_ID:}")
     private String defaultGuildId;
 
-    public UserService(JDA jda, CompactFormatter compact, DmInboxService dmInbox, AttachmentFetcher attachments) {
+    private final RosterService roster;
+    private final CampaignService campaigns;
+
+    public UserService(JDA jda, CompactFormatter compact, DmInboxService dmInbox, AttachmentFetcher attachments,
+                       RosterService roster, CampaignService campaigns) {
         this.jda = jda;
         this.compact = compact;
         this.dmInbox = dmInbox;
         this.attachments = attachments;
+        this.roster = roster;
+        this.campaigns = campaigns;
     }
 
     private String resolveGuildId(String guildId) {
@@ -210,13 +216,39 @@ public class UserService {
     private static final int BULK_MAX_RECIPIENTS = 50;
     private static final long BULK_WAIT_MILLIS = 50_000;
 
-    @Tool(name = "send_bulk_private_message", description = "Send the same DM to many people in one call instead of one send_private_message per person. Recipients are userIds (comma-separated) and/or everyone holding a role (role = role ID or exact role name, with guildId); bots are skipped and nobody gets it twice. Up to " + BULK_MAX_RECIPIENTS + " recipients per call. In the message, {name} becomes the person's name (server nickname when guildId is given) and {first} their first name. attachmentUrls works as in send_private_message; the files are downloaded once. Returns who received it and, for anyone it could not reach, why (usually their DMs are closed), so you can follow up another way. Pass dryRun=true to see the recipient list without sending anything; do that first for any role-based send. Each DM is still copied to the DM log and the archive.")
+    @Tool(name = "send_bulk_private_message", description = "Send a DM to many people in one call instead of one send_private_message per person. Recipients are userIds (comma-separated), everyone holding a role (role = role ID or exact role name, with guildId), and/or rows; bots are skipped and nobody gets it twice. Up to " + BULK_MAX_RECIPIENTS + " recipients per call. Personalize with placeholders in the message: {name} and {first} are filled in for everyone, any roster field works as {field_name}, and rows supplies values per person, one line each as 'userId | route=CX12; time=9:40 AM', used as {route} and {time}. A person with a placeholder that has no value is skipped and reported, never sent a half-filled message. attachmentUrls works as in send_private_message; the files are downloaded once. Returns who received it, who could not be reached and why, and a campaignId: campaign_status with that ID later shows who replied and who has not. Pass dryRun=true to see the recipient list and the first filled-in message without sending anything; do that first for any role-based send. Each DM is still copied to the DM log and the archive.")
     public String sendBulkPrivateMessage(@ToolParam(description = "Comma-separated user IDs", required = false) String userIds,
                                          @ToolParam(description = "Server used for the role and for nicknames", required = false) String guildId,
                                          @ToolParam(description = "Role ID or exact role name: everyone in guildId holding it is added", required = false) String role,
                                          @ToolParam(description = "Message content; may use {name} and {first}", required = false) String message,
                                          @ToolParam(description = "Comma-separated URLs of files to attach", required = false) String attachmentUrls,
-                                         @ToolParam(description = "true = list the recipients and send nothing", required = false) String dryRun) {
+                                         @ToolParam(description = "true = list the recipients and send nothing", required = false) String dryRun,
+                                         @ToolParam(description = "Per-person values, one line each: userId | key=value; key=value", required = false) String rows) {
+        // Per-person values from rows; each row's person is also a recipient.
+        java.util.Map<String, java.util.Map<String, String>> rowValues = new java.util.LinkedHashMap<>();
+        if (rows != null && !rows.isBlank()) {
+            for (String line : rows.split("\n")) {
+                if (line.isBlank()) {
+                    continue;
+                }
+                int bar = line.indexOf('|');
+                String id = (bar < 0 ? line : line.substring(0, bar)).trim();
+                if (!id.matches("\\d{15,22}")) {
+                    throw new IllegalArgumentException("Each row starts with a Discord user ID (got '" + id + "')");
+                }
+                java.util.Map<String, String> values = new java.util.LinkedHashMap<>();
+                if (bar >= 0) {
+                    for (String part : line.substring(bar + 1).split(";")) {
+                        int eq = part.indexOf('=');
+                        if (eq > 0) {
+                            values.put(part.substring(0, eq).trim().toLowerCase(), part.substring(eq + 1).trim());
+                        }
+                    }
+                }
+                rowValues.put(id, values);
+            }
+            userIds = (userIds == null || userIds.isBlank() ? "" : userIds + ",") + String.join(",", rowValues.keySet());
+        }
         Guild guild = null;
         if (guildId != null && !guildId.isBlank()) {
             guild = jda.getGuildById(guildId.trim());
@@ -292,31 +324,53 @@ public class UserService {
                 problems.add("- " + id + ": user not found");
             }
         }
+        // Fill in each person's message; anyone with a placeholder left empty is not messaged.
+        java.util.LinkedHashMap<String, String> texts = new java.util.LinkedHashMap<>();
+        if (hasText) {
+            for (String id : new java.util.ArrayList<>(users.keySet())) {
+                java.util.Map<String, String> values = new java.util.HashMap<>(roster.fieldsOf(id));
+                values.putAll(rowValues.getOrDefault(id, java.util.Map.of()));
+                String name = names.get(id);
+                values.put("name", name == null ? "" : name);
+                values.put("first", name == null ? "" : name.trim().split("\\s+")[0]);
+                String filled = fill(message, values);
+                java.util.regex.Matcher left = PLACEHOLDER.matcher(filled);
+                if (left.find()) {
+                    problems.add("- " + name + " (" + id + "): no value for " + left.group() + ", not sent");
+                    users.remove(id);
+                    continue;
+                }
+                texts.put(id, filled);
+            }
+        }
         int notFound = problems.size();
         if (preview) {
+            String sample = texts.isEmpty() ? "" : "\nFirst message as it would be sent:\n" + texts.values().iterator().next();
             return "Dry run, nothing sent. " + users.size() + " recipient(s):\n"
-                    + names.entrySet().stream().map(e -> "- " + e.getValue() + " (" + e.getKey() + ")").collect(Collectors.joining("\n"))
-                    + (problems.isEmpty() ? "" : "\nProblems:\n" + String.join("\n", problems));
+                    + users.keySet().stream().map(id -> "- " + names.get(id) + " (" + id + ")").collect(Collectors.joining("\n"))
+                    + (problems.isEmpty() ? "" : "\nProblems:\n" + String.join("\n", problems)) + sample;
         }
-        for (String id : users.keySet()) {
-            if (hasText && personalize(message, names.get(id)).length() > 2000) {
-                throw new IllegalArgumentException("The message is over Discord's 2000 character limit for " + names.get(id) + "; nothing was sent");
+        for (Map.Entry<String, String> e : texts.entrySet()) {
+            if (e.getValue().length() > 2000) {
+                throw new IllegalArgumentException("The message is over Discord's 2000 character limit for " + names.get(e.getKey()) + "; nothing was sent");
             }
         }
 
         java.util.LinkedHashMap<String, java.util.concurrent.CompletableFuture<Message>> sends = new java.util.LinkedHashMap<>();
         for (Map.Entry<String, User> e : users.entrySet()) {
-            String text = hasText ? personalize(message, names.get(e.getKey())) : null;
+            String text = hasText ? texts.get(e.getKey()) : null;
             sends.put(e.getKey(), e.getValue().openPrivateChannel()
                     .flatMap(channel -> bulkSend(channel, text, files))
                     .submit());
         }
+        java.util.LinkedHashMap<String, String> sentIds = new java.util.LinkedHashMap<>();
         long deadline = System.currentTimeMillis() + BULK_WAIT_MILLIS;
         int delivered = 0;
         for (Map.Entry<String, java.util.concurrent.CompletableFuture<Message>> e : sends.entrySet()) {
             String who = names.get(e.getKey()) + " (" + e.getKey() + ")";
             try {
-                e.getValue().get(Math.max(1, deadline - System.currentTimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS);
+                Message got = e.getValue().get(Math.max(1, deadline - System.currentTimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS);
+                sentIds.put(e.getKey(), got.getId());
                 delivered++;
             } catch (java.util.concurrent.TimeoutException ex) {
                 problems.add("- " + who + ": still sending when this call returned (Discord is rate limiting); it should arrive, check search_dms before resending");
@@ -329,8 +383,25 @@ public class UserService {
                 }
             }
         }
-        return "Sent to " + delivered + " of " + (users.size() + notFound) + " recipient(s)."
+        String campaign = sentIds.isEmpty() ? "" : " Campaign ID " + campaigns.record(guild == null ? null : guild.getId(), message, sentIds)
+                + ": campaign_status shows who replies.";
+        return "Sent to " + delivered + " of " + (users.size() + notFound) + " recipient(s)." + campaign
                 + (problems.isEmpty() ? "" : "\nNot delivered:\n" + String.join("\n", problems));
+    }
+
+    private static final java.util.regex.Pattern PLACEHOLDER = java.util.regex.Pattern.compile("\\{[A-Za-z][A-Za-z0-9_ ]{0,39}\\}");
+
+    /** Replaces every {key} that has a value; keys are matched without regard to case. */
+    static String fill(String message, java.util.Map<String, String> values) {
+        java.util.regex.Matcher m = PLACEHOLDER.matcher(message);
+        StringBuilder out = new StringBuilder();
+        while (m.find()) {
+            String key = m.group().substring(1, m.group().length() - 1).trim().toLowerCase().replace(' ', '_');
+            String value = values.get(key);
+            m.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(value == null || value.isEmpty() ? m.group() : value));
+        }
+        m.appendTail(out);
+        return out.toString();
     }
 
     private static net.dv8tion.jda.api.requests.RestAction<Message> bulkSend(

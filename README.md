@@ -328,11 +328,15 @@ Remote MCP Connector:
 > Discord does not let a bot list or poll its DMs, so the inbox is filled by a live listener (most recent 3000 messages, oldest dropped first). A DM is marked read automatically when its webhook push is accepted (2xx) or when the bot replies to that user, so `check_dm_inbox` with the default `unreadOnly=true` returns only DMs no agent has received. Set `INBOX_FILE` to a path on persistent storage (e.g. `/data/dm-inbox.txt` on a mounted volume) to keep it across restarts; without it the inbox is memory-only.
 > To be notified of messages immediately instead of polling, give each server its own webhook: `WEBHOOK_URL_<guildId>` and `WEBHOOK_SECRET_<guildId>` (the secret is sent in the header named by `WEBHOOK_SECRET_HEADER`, default `X-Webhook-Secret`). A server message that mentions the bot, or lands in a channel listed in `WEBHOOK_CHANNEL_IDS` (comma-separated channel IDs), is POSTed to that server's webhook as `"type":"channel_message"`. A DM (`"type":"dm_received"`) goes to exactly one server's webhook: the one set for that user in `WEBHOOK_DM_OVERRIDES` (`userId:guildId,...`), otherwise the first server in `WEBHOOK_DM_PRIORITY` (comma-separated guild IDs) the sender belongs to. Every payload includes `routedGuildId`, `routedGuildName` and `memberGuildIds` (all routed servers the sender is in) so an agent can hand a message to the right business. Edits are sent as `"type":"message_edited"`. Network errors and 5xx responses are retried once after 5 seconds; 4xx responses are logged with the response body and not retried. Bursts are coalesced: the first message from a sender starts a hold of `WEBHOOK_COALESCE_SECONDS` (default 45; 0 disables) and anything more they send in that window goes out as one push, with `content` joined by newlines plus `messageIds` and `messageCount`. Messages that @mention the bot are pushed immediately. Delivery is at-least-once: a slow receiver (over 15 s) can be retried after it already accepted the push, so receivers should treat `messageId` as the idempotency key and acknowledge quickly.
 >
-> **Watched channels.** `WEBHOOK_CHANNEL_IDS` only seeds the watch list the first time; after that the list is saved next to the inbox (or at `WATCH_FILE`) and edited at runtime with `set_channel_watch`. Each watched channel is `fast` (per-sender hold, as above) or `batched`: the push waits until the channel has been quiet for `WEBHOOK_BATCH_QUIET_SECONDS` (default 120), at most `WEBHOOK_BATCH_MAX_SECONDS` (default 300) after the first message, and carries the whole exchange with `batched:true`, `senderCount` and a `messages` array (`messageId`, `userId`, `from`, `at`, `text`, `attachments` per message). Threads follow their parent channel (`parentChannelId`/`parentChannelName` in the payload).
+> **Watched channels.** `WEBHOOK_CHANNEL_IDS` only seeds the watch list the first time; after that the list is saved next to the inbox (or at `WATCH_FILE`) and edited at runtime with `set_channel_watch`. Each watched channel has a mode. `fast`: each sender's messages go out after the short per-sender hold. `batched`: the push waits until the channel has been quiet for `WEBHOOK_BATCH_QUIET_SECONDS` (default 120), at most `WEBHOOK_BATCH_MAX_SECONDS` (default 300) after the first message, and carries the whole exchange with `batched:true`, `senderCount` and a `messages` array (`messageId`, `userId`, `from`, `at`, `text`, `attachments` per message). `slow`: the same with `WEBHOOK_SLOW_QUIET_SECONDS` (default 600) and `WEBHOOK_SLOW_MAX_SECONDS` (default 1800), except that a message that looks addressed to the bot (a question mark, "can you", "please", the bot's name) is pushed at once together with what the channel was holding. A mention, a reply to the bot or an urgent keyword is pushed at once in every mode and carries the same channel's held messages; holds in other channels keep their own timers. An acknowledgement-only message ("ok", "thanks", an emoji; never "yes", "no" or "done") does not start a wake: it joins a hold that is already open, otherwise it is delivered as `heldMessages` on the server's next push. It is pushed normally when it replies to the bot or the bot posted in that channel in the last 30 minutes. `WEBHOOK_ACK_FILTER=off` disables this. `get_push_stats` reports pushes and avoided wakes per server, channel and type per day. Threads follow their parent channel (`parentChannelId`/`parentChannelName` in the payload).
+>
+> **Immediate wakes.** DMs still wake the routed agent (with the existing per-sender coalesce unless the DM is urgent). `@mentions`, replies to the bot, urgent keywords, and approve/decline reactions on the bot's own messages still wake at once. If one of those arrives while a channel batch is held, held messages from the same channel are included in that push and other held channel batches for the server are flushed with it.
 >
 > **Urgent keywords.** A message containing any word in `WEBHOOK_URGENT_KEYWORDS` (comma-separated, whole words; a safety-oriented default list is built in; `off` disables) is pushed at once from any channel or DM, watched or not, with `urgent:true` and `matchedKeyword`.
 >
-> **Other events.** `channel_created`, `channel_renamed`, `channel_deleted`, `server_renamed`, `member_joined`, `member_left`, and `reaction_added` when someone reacts to one of the bot's own messages with an emoji in `WEBHOOK_REACTION_EMOJIS` (default ✅ and ❌; payload has `decision`: `approved`/`declined`). In server channels only approvers count: `WEBHOOK_APPROVER_IDS`, holders of the role named by `WEBHOOK_APPROVER_ROLE` (default `Full Access`), administrators and the owner. In DMs the person the bot wrote to counts.
+> **Other events.** `channel_created`, `channel_renamed`, `channel_deleted`, `server_renamed`, and `reaction_added` when someone reacts to one of the bot's own messages with an emoji in `WEBHOOK_REACTION_EMOJIS` (default ✅ and ❌; payload has `decision`: `approved`/`declined`). In server channels only approvers count: `WEBHOOK_APPROVER_IDS`, holders of the role named by `WEBHOOK_APPROVER_ROLE` (default `Full Access`), administrators and the owner. In DMs the person the bot wrote to counts. `member_joined` and `member_left` are kept, but they do not wake an agent by themselves: they are held and included as `heldMemberEvents` on the next batch or the next push for that server.
+>
+> **Wake filtering.** A duplicate Discord delivery of a message that is already queued or was accepted by the agent webhook (HTTP 2xx) is not pushed again. When `INBOX_FILE` is set, those handled message IDs are saved next to the inbox as `delivered-message-ids.txt`. An edit is skipped only when the text and attachments are exactly the same as the last version this process forwarded (Discord embed unfurls and pins look like this). Any edit that changes the text or attachments, or whose previous version is unknown, is still pushed as `message_edited`. Short replies, thanks, `ok`, and emoji-only messages are still pushed.
 >
 > **Failure alert.** After 3 failed pushes in a row to one server's webhook, the bot DMs `WEBHOOK_ALERT_USER_ID` (at most once an hour per server).
 >
@@ -385,10 +389,39 @@ Remote MCP Connector:
 - [`send_bulk_private_message`](): DM up to 50 people (IDs and/or a role) in one call, with `{name}`/`{first}`, a dry run, and a delivery report
 - [`find_member`](): Look up a person by ID or name and see their nickname and roles in each server
 - [`list_role_members`](): Everyone who holds a role in a server
+- [`get_push_stats`](): Pushes (agent wakes) and avoided wakes per server, channel and type per day
 - [`list_servers`](): Live directory of every server, category and channel with IDs and watch/media/dm-log flags
 - [`set_channel_watch`](): Add, change (`fast`/`batched`) or remove channels whose every message is pushed to the agent
 - [`store_file`](): Save files to the server's private media channel and get a non-expiring link to reuse them
 - [`remove_reaction`](): Remove a specified reaction (emoji) from a message
+
+#### Buttons, Forms, Approvals and Polls
+- [`send_buttons`](): Post a message with up to five buttons in a channel or DM; each press is recorded with who and when and sent to the agent as a `button_clicked` event. `once=true` closes it after the first press; `who` limits who may answer
+- [`request_approval`](): Ask an approver (by DM, or any approver in a channel) to approve an exact draft with Approve and send / Edit then send / Deny. On approval the bot sends the text itself and the agent gets `approval_resolved`. The person asked by DM must be an approver
+- [`send_form`](): A button that opens a short form (up to five fields); answers arrive as `form_submitted`
+- [`get_responses`](): Who pressed what and when; with a role or a list of people, who has not answered yet
+- [`send_poll`](), [`get_poll_results`](): Native Discord polls and their counts
+
+#### Schedules and Follow-ups
+- [`schedule_message`](): Send a message later or on a repeating schedule (daily, weekdays, weekends, or days such as mon,wed,fri) in a named timezone, with no agent run when it goes out
+- [`remind_me`](): Wake the agent at a set time with a note (`reminder` event)
+- [`await_reply`](): Wake the agent only if a person has not written back by a deadline (`no_reply` event)
+- [`list_scheduled`](), [`cancel_scheduled`](): See and stop what is queued
+
+> Jobs are kept in `schedule.txt` next to the inbox file and survive restarts. A one-time message more than an hour late (the bot was down) is not sent late: the agent gets `scheduled_missed` instead.
+
+#### People
+- [`set_roster`](): Record work identifiers for a Discord account (transporter ID, payroll name, position, station); SSNs, pay, bank details, addresses and phone numbers are refused
+- [`find_person`](): Find a person by a work identifier or any part of a name
+- [`person_brief`](): One person on one page: roles, roster fields, notes, recent activity and DM state
+- [`send_bulk_private_message`](): now takes `rows` (`userId | key=value; key=value`) for per-person values, fills roster fields as placeholders, skips anyone with an unfilled placeholder, and returns a campaign ID
+- [`campaign_status`](): For a bulk send: who replied, who has not, and optionally who reacted
+
+#### Insights
+- [`list_unanswered`](): Watched channels and DMs whose latest message is from a person, has sat for a while, and has no response or bot reaction
+- [`daily_brief`](): One server's last day from the bot's own records: volume by channel and person, files, safety-keyword matches, joins and leaves, DMs, and what is still waiting
+
+> **Safety notices.** A message that matches an urgent keyword (`WEBHOOK_URGENT_KEYWORDS`) wakes the agent and is also sent by DM straight to the people in `URGENT_NOTIFY_USER_IDS` (default: `WEBHOOK_ALERT_USER_ID`; `off` disables), at most once per channel or DM every ten minutes.
 
 #### Channel Management
 - [`create_text_channel`](): Create a new text channel
