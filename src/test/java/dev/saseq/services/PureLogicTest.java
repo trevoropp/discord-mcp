@@ -81,6 +81,9 @@ class PureLogicTest {
         assertThrows(IllegalArgumentException.class, () -> RosterService.parseFields("note=his number is 123-45-6789"));
         assertThrows(IllegalArgumentException.class, () -> RosterService.parseFields("pay_rate=22"));
         assertThrows(IllegalArgumentException.class, () -> RosterService.parseFields("home_address=1 Main St"));
+        assertThrows(IllegalArgumentException.class, () -> RosterService.parseFields("Pay Rate=22"));
+        assertThrows(IllegalArgumentException.class, () -> RosterService.parseFields("cell=555"));
+        assertEquals("Kristan F", RosterService.parseFields("payroll_name=Kristan F").get("payroll_name"));
     }
 
     @Test

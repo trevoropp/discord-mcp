@@ -40,7 +40,7 @@ import java.util.stream.Collectors;
 public class RosterService {
 
     private static final Pattern FORBIDDEN_KEY = Pattern.compile(
-            "ssn|social|salary|wage|pay ?rate|hourly|bank|routing|account|address|phone|cell|dob|birth", Pattern.CASE_INSENSITIVE);
+            "ssn|social|salary|wage|pay[ _]?rate|hourly|bank|routing|account|address|phone|(^|_)cell|mobile|dob|birth", Pattern.CASE_INSENSITIVE);
     private static final Pattern SSN = Pattern.compile("\\b\\d{3}-\\d{2}-\\d{4}\\b");
 
     private final JDA jda;
