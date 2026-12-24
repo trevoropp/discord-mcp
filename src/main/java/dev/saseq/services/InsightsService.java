@@ -2,6 +2,7 @@ package dev.saseq.services;
 
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.entities.Guild;
+import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.events.message.react.MessageReactionAddEvent;
 import net.dv8tion.jda.api.hooks.ListenerAdapter;
 import org.springframework.ai.tool.annotation.Tool;
@@ -156,6 +157,26 @@ public class InsightsService extends ListenerAdapter {
         return out;
     }
 
+    /** DM conversations with this server's members that end on the person's message, leaving out a closing "ok" or "thanks". */
+    private List<String[]> waitingDms(Guild g, OffsetDateTime since, OffsetDateTime olderThan) {
+        List<String[]> out = new ArrayList<>();
+        for (String[] d : dmArchive.waitingDms(since, olderThan, g)) {
+            if (!d[3].equals("(attachment)") && DmInboxService.isAckOnly(d[3], false)) {
+                continue;
+            }
+            try {
+                Member member = g.getMemberById(d[0]);
+                if (member != null) {
+                    d[1] = member.getEffectiveName();
+                }
+            } catch (Exception ex) {
+                // keep the name from the archive
+            }
+            out.add(d);
+        }
+        return out;
+    }
+
     @Tool(name = "list_unanswered", description = "Find what may have slipped through: conversations in a server that ended on a team member's message with no one responding. It lists each watched channel whose latest message is from a person (not the bot), has sat for at least olderThanMinutes (default 30) within the last withinHours (default 24), and has no reaction from the bot; and each DM conversation whose latest message is from the person. A closing 'ok' or 'thanks' is not counted. These are things worth a look, not proof something was missed. Give guildId; allChannels=true includes channels that are not watched. Use it in a sweep or before a digest, and react or reply to what needs it.", resultConverter = RawTextResult.class)
     public String listUnanswered(@ToolParam(description = "Server to check") String guildId,
                                  @ToolParam(description = "Only messages at least this many minutes old (default 30)", required = false) String olderThanMinutes,
@@ -173,7 +194,7 @@ public class InsightsService extends ListenerAdapter {
             out.append("- ").append(archive.channelLabel(r)).append(" (").append(r.channelId()).append("): ")
                .append(archive.render(r, 220, true).substring(2)).append("\n");
         }
-        List<String[]> dms = dmArchive.waitingDms(since, olderThan, g);
+        List<String[]> dms = waitingDms(g, since, olderThan);
         for (String[] d : dms) {
             String text = d[3].length() > 220 ? d[3].substring(0, 220) + "..." : d[3];
             out.append("- DM from ").append(d[1]).append(" (").append(d[0]).append("), ").append(d[2]).append(": ")
@@ -249,7 +270,7 @@ public class InsightsService extends ListenerAdapter {
         }
         OffsetDateTime olderThan = now.minusMinutes(30);
         int tails = openTails(g, since, olderThan, false).size();
-        int waitingDms = dmArchive.waitingDms(since, olderThan, g).size();
+        int waitingDms = waitingDms(g, since, olderThan).size();
         out.append("Possibly waiting on a response: ").append(tails).append(" channel conversation(s), ").append(waitingDms)
            .append(" DM(s). list_unanswered shows them.\n");
         out.append("(times ").append(compact.zone().getId()).append(")");

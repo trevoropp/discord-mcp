@@ -177,6 +177,10 @@ public class ChannelArchiveService extends ListenerAdapter {
                 }
                 content = sb.toString().trim();
             }
+            String extras = CompactFormatter.extras(m);
+            if (!extras.isEmpty()) {
+                content = content.isBlank() ? extras : content + " " + extras;
+            }
             Rec rec = new Rec(key, m.getGuild().getId(), m.getChannel().getId(), parentId, m.getAuthor().getId(),
                     compact.bestName(m.getAuthor(), m.getGuild()), m.getAuthor().isBot(), m.getTimeCreated(), content,
                     m.getAttachments().stream().map(Message.Attachment::getFileName).toList(), m.isEdited());

@@ -3,6 +3,9 @@ package dev.saseq.services;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.Message;
+import net.dv8tion.jda.api.components.buttons.Button;
+import net.dv8tion.jda.api.entities.messages.MessagePoll;
+import net.dv8tion.jda.api.entities.sticker.StickerItem;
 import net.dv8tion.jda.api.entities.User;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -61,6 +64,46 @@ public class CompactFormatter {
     /** How much of one of the bot's own older posts a slim read keeps. */
     public static final int OWN_POST_LIMIT = 300;
 
+    /**
+     * The parts of a message a person would see besides its text: a poll with its answers and
+     * votes, the labels of its buttons, and sticker names. Empty when there are none.
+     */
+    public static String extras(Message m) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            MessagePoll poll = m.getPoll();
+            if (poll != null) {
+                sb.append("[poll: ").append(poll.getQuestion().getText()).append(" | ");
+                boolean first = true;
+                for (MessagePoll.Answer a : poll.getAnswers()) {
+                    sb.append(first ? "" : ", ").append(a.getText()).append(" ").append(a.getVotes());
+                    first = false;
+                }
+                sb.append(poll.isExpired() ? " | closed]" : " | open]");
+            }
+            List<Button> buttons = m.getComponentTree().findAll(Button.class);
+            if (!buttons.isEmpty()) {
+                sb.append(sb.length() == 0 ? "" : " ").append("[buttons: ");
+                boolean first = true;
+                for (Button b : buttons) {
+                    String label = b.getLabel();
+                    if (label == null || label.isBlank()) {
+                        continue;
+                    }
+                    sb.append(first ? "" : ", ").append(label);
+                    first = false;
+                }
+                sb.append("]");
+            }
+            for (StickerItem sticker : m.getStickers()) {
+                sb.append(sb.length() == 0 ? "" : " ").append("[sticker: ").append(sticker.getName()).append("]");
+            }
+        } catch (Exception ex) {
+            // a message whose extras cannot be read is still shown by its text
+        }
+        return sb.toString();
+    }
+
     /** One line: {@code - 10/23 2:16 PM  Name: text [📎 file.png]}. */
     public String line(Message m) {
         return line(m, false, false);
@@ -75,8 +118,12 @@ public class CompactFormatter {
     public String line(Message m, boolean slim, boolean shorten) {
         Guild guild = m.isFromGuild() ? m.getGuild() : null;
         String text = m.getContentDisplay();
+        String extras = extras(m);
         if (text.isBlank()) {
-            text = m.getAttachments().isEmpty() ? "(no text)" : "(attachment)";
+            text = !extras.isEmpty() ? "" : m.getAttachments().isEmpty() ? "(no text)" : "(attachment)";
+        }
+        if (!extras.isEmpty()) {
+            text = text.isBlank() ? extras : text + " " + extras;
         }
         if (shorten && text.length() > OWN_POST_LIMIT) {
             text = text.substring(0, OWN_POST_LIMIT) + " ...(+" + (text.length() - OWN_POST_LIMIT) + " chars)";
