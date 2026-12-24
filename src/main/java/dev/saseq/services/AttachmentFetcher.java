@@ -37,9 +37,11 @@ public class AttachmentFetcher {
             "^https?://(?:\\w+\\.)?discord(?:app)?\\.com/channels/(?:\\d+|@me)/(\\d+)/(\\d+)/?$");
 
     private final JDA jda;
+    private final UploadStore uploads;
 
-    public AttachmentFetcher(JDA jda) {
+    public AttachmentFetcher(JDA jda, UploadStore uploads) {
         this.jda = jda;
+        this.uploads = uploads;
     }
 
     private final HttpClient http = HttpClient.newBuilder()
@@ -82,7 +84,13 @@ public class AttachmentFetcher {
             throw new IllegalArgumentException("At most " + MAX_FILES + " attachments per message (got " + list.size() + ")");
         }
         for (String url : list) {
-            uploads.add(download(url));
+            if (url.startsWith(UploadStore.PREFIX)) {
+                // A file the agent sent to the bot's /files endpoint.
+                UploadStore.Stored stored = this.uploads.get(url);
+                uploads.add(new Fetched(stored.name(), stored.data()));
+            } else {
+                uploads.add(download(url));
+            }
         }
         return uploads;
     }
