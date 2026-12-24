@@ -141,6 +141,36 @@ class McpEndToEndTest {
     }
 
     @Test
+    void aClientCanIntroduceItselfTheWayRealClientsDo() throws Exception {
+        Map<String, Object> hello = rpc("initialize",
+                "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}");
+        assertEquals("discord-mcp-server", ((Map<?, ?>) hello.get("serverInfo")).get("name"));
+        assertTrue(((Map<?, ?>) hello.get("capabilities")).containsKey("tools"), String.valueOf(hello));
+        // the "I am ready" note every client sends next has no answer, and must not be an error
+        HttpRequest ready = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/mcp"))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"))
+                .build();
+        int status = http.send(ready, HttpResponse.BodyHandlers.ofString()).statusCode();
+        assertTrue(status >= 200 && status < 300, "notifications/initialized answered " + status);
+    }
+
+    @Test
+    void theHealthCheckAndTheFileUploadAnswer() throws Exception {
+        // the container's health check: a failing one stops a deploy
+        HttpResponse<String> health = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/actuator/health")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, health.statusCode(), health.body());
+        assertTrue(health.body().contains("\"status\":\"UP\""), health.body());
+        // an agent sending a file from its workspace: curl -T file <bot>/files/name
+        HttpResponse<String> upload = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/files/chart.png"))
+                .PUT(HttpRequest.BodyPublishers.ofByteArray(jpeg)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, upload.statusCode(), upload.body());
+        assertTrue(upload.body().startsWith(UploadStore.PREFIX), upload.body());
+    }
+
+    @Test
     void everyToolIsOffered() throws Exception {
         List<?> tools = (List<?>) rpc("tools/list", "{}").get("tools");
         List<String> names = tools.stream().map(t -> String.valueOf(((Map<?, ?>) t).get("name"))).sorted().toList();

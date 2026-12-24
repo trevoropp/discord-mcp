@@ -37,6 +37,7 @@ import net.dv8tion.jda.api.JDABuilder;
 import net.dv8tion.jda.api.requests.GatewayIntent;
 import net.dv8tion.jda.api.utils.ChunkingFilter;
 import net.dv8tion.jda.api.utils.MemberCachePolicy;
+import org.springframework.ai.mcp.customizer.McpStatelessSyncServerCustomizer;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.ai.tool.method.MethodToolCallbackProvider;
@@ -123,6 +124,17 @@ public class DiscordMcpConfig {
                 return wrapped;
             }
         };
+    }
+
+    /**
+     * Agents often write a number or true/false where a tool takes text (count: 5, dryRun: true),
+     * and sometimes pass an argument from a newer tool list. The tools read all of that fine. The
+     * MCP layer's own schema check would refuse such a call before it reaches the tool, so it is
+     * turned off; each tool still checks what it is given and answers in plain words.
+     */
+    @Bean
+    public McpStatelessSyncServerCustomizer looseToolArguments() {
+        return serverBuilder -> serverBuilder.validateToolInputs(false);
     }
 
     @Bean
