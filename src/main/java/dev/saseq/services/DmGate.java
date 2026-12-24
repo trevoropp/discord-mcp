@@ -22,7 +22,7 @@ public class DmGate {
     /** Queues a DM (or a bulk DM) to go out later; implemented by the scheduler. Returns the job ID. */
     public interface Holder {
         String hold(String userIds, String guildId, String text, String attachments, boolean silent, String rows,
-                    long releaseAt, String owner, boolean countsAsContact, String overrideBlock);
+                    long releaseAt, String owner, boolean countsAsContact, String overrideBlock, boolean bulk);
     }
 
     /** What the sender asked for. */
@@ -137,11 +137,12 @@ public class DmGate {
     }
 
     /**
-     * Queues an unprompted DM to go out when quiet hours end, and says so. Files that only exist
+     * Queues an unprompted DM to go out when quiet hours end, and says so. {@code bulk} marks a
+     * message from a bulk send, whose placeholders are filled in when it goes out, even for one person. Files that only exist
      * as a short-lived upload cannot wait, so those are refused with what to do instead.
      */
     public String hold(String userIds, Options o, OutreachRules.Verdict v, String text, String attachments, boolean silent,
-                       String rows, String owner) {
+                       String rows, String owner, boolean bulk) {
         String first = userIds.split(",")[0].trim();
         String why = quietText(first, o, v);
         Holder h = holder;
@@ -153,7 +154,7 @@ public class DmGate {
                     + "send again with its message link, or pass urgent=true to send it now.";
         }
         String guild = guildFor(first, o.guildId());
-        String id = h.hold(userIds, guild, text, attachments, silent, rows, v.releaseAt(), owner, o.countsAsContact(), o.overrideBlock());
+        String id = h.hold(userIds, guild, text, attachments, silent, rows, v.releaseAt(), owner, o.countsAsContact(), o.overrideBlock(), bulk);
         int people = userIds.split(",").length;
         return "Held, not sent yet: " + why + ". " + (people > 1 ? "The " + people + " DMs go" : "It goes") + " out at "
                 + showWhen(guild, v.releaseAt()) + " as scheduled #" + id + " (cancel_scheduled " + id
