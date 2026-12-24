@@ -6,8 +6,8 @@ import java.util.regex.Pattern;
 /**
  * The checks a DM passes before the bot sends it, as pure rules:
  * <ol>
- * <li>a person the roster marks as gone (terminated, resigned and the like, or do_not_dm) is not
- * messaged unless the sender gives a reason;</li>
+ * <li>a person the roster marks as gone (terminated, resigned and the like), as do-not-contact,
+ * or with do_not_dm is not messaged unless the sender gives a reason;</li>
  * <li>with a contact cap, a person who has already had that many unprompted DMs today is skipped;</li>
  * <li>during a server's DM quiet hours an unprompted DM waits until they end.</li>
  * </ol>
@@ -28,7 +28,8 @@ public final class OutreachRules {
     public record Verdict(Action action, boolean reply, boolean counts, int contactsToday, long releaseAt, String blockedBy) {}
 
     private static final Pattern GONE = Pattern.compile(
-            "^(terminated|termed|term|resigned|separated|offboarded|former|fired|quit|no longer employed)\\b.*",
+            "^(terminated|termed|term|resigned|separated|offboarded|former|fired|quit|no longer employed"
+                    + "|do[ _-]?not[ _-]?(contact|dm|message)|dnc)\\b.*",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern YES = Pattern.compile("^(yes|y|true|1|on)$", Pattern.CASE_INSENSITIVE);
 

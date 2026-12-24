@@ -192,6 +192,12 @@ class DmUpgradeTest {
         assertEquals("status: Resigned 12/1", OutreachRules.blockedBy(Map.of("status", "Resigned 12/1")));
         assertEquals("employment_status: Termed", OutreachRules.blockedBy(Map.of("employment_status", "Termed")));
         assertEquals("do_not_dm: yes", OutreachRules.blockedBy(Map.of("do_not_dm", "yes")));
+        assertEquals("status: DoNotContact", OutreachRules.blockedBy(Map.of("status", "DoNotContact")));
+        assertEquals("status: do not contact", OutreachRules.blockedBy(Map.of("status", "do not contact")));
+        assertEquals("status: DNC", OutreachRules.blockedBy(Map.of("status", "DNC")));
+        assertEquals("status: do_not_dm (asked 12/1)", OutreachRules.blockedBy(Map.of("status", "do_not_dm (asked 12/1)")));
+        assertNull(OutreachRules.blockedBy(Map.of("status", "donor")));
+        assertNull(OutreachRules.blockedBy(Map.of("status", "do not schedule Mondays")));
         assertNull(OutreachRules.blockedBy(Map.of("status", "active")));
         assertNull(OutreachRules.blockedBy(Map.of("status", "on leave", "do_not_dm", "no")));
         assertNull(OutreachRules.blockedBy(Map.of("route", "terminal 4")));
