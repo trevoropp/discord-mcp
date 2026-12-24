@@ -182,6 +182,35 @@ class WakeLogicTest {
         assertTrue(new WakeDigest(file).dueGuilds(Long.MAX_VALUE).isEmpty());
     }
 
+    // ---- first-come questions with places ----
+
+    @Test
+    void placesGoToTheFirstTapsAndOnePersonHoldsOne() {
+        assertEquals(ClaimRules.Result.CLAIMED_AND_FULL, ClaimRules.decide(List.of(), "a", 1, false));
+        assertEquals(ClaimRules.Result.ALREADY_FULL, ClaimRules.decide(List.of("a"), "b", 1, true));
+        // three seats: two taps leave one, the third closes it, the fourth is too late
+        assertEquals(ClaimRules.Result.CLAIMED, ClaimRules.decide(List.of(), "a", 3, false));
+        assertEquals(ClaimRules.Result.CLAIMED, ClaimRules.decide(List.of("a"), "b", 3, false));
+        assertEquals(ClaimRules.Result.CLAIMED_AND_FULL, ClaimRules.decide(List.of("a", "b"), "c", 3, false));
+        assertEquals(ClaimRules.Result.ALREADY_FULL, ClaimRules.decide(List.of("a", "b", "c"), "d", 3, true));
+        // the same person cannot take two seats, even while seats remain
+        assertEquals(ClaimRules.Result.ALREADY_CLAIMED, ClaimRules.decide(List.of("a"), "a", 3, false));
+        assertEquals(1, ClaimRules.slots(null));
+        assertEquals(3, ClaimRules.slots(" 3 "));
+        assertThrows(IllegalArgumentException.class, () -> ClaimRules.slots("0"));
+        assertThrows(IllegalArgumentException.class, () -> ClaimRules.slots("26"));
+        assertThrows(IllegalArgumentException.class, () -> ClaimRules.slots("three"));
+    }
+
+    @Test
+    void theOthersAreNotToldWhoTookItUnlessAsked() {
+        assertEquals("This has been filled.", ClaimRules.closedLine(false, "Claim", List.of("Ana"), null, "5:41 PM"));
+        assertEquals("This shift is covered. Thanks!", ClaimRules.closedLine(false, "Claim", List.of("Ana"), " This shift is covered. Thanks! ", "5:41 PM"));
+        assertEquals("**Claim**: Ana, Ben, 5:41 PM", ClaimRules.closedLine(true, "Claim", List.of("Ana", "Ben"), null, "5:41 PM"));
+        assertEquals("**Claim**: Ana, 5:41 PM", ClaimRules.ownLine("Claim", "Ana", "5:41 PM", 1, 1));
+        assertEquals("**Claim**: Ben, 5:42 PM (2 of 3)", ClaimRules.ownLine("Claim", "Ben", "5:42 PM", 2, 3));
+    }
+
     // ---- monthly schedules ----
 
     @Test
