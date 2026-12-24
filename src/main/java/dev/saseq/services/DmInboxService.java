@@ -690,14 +690,16 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         if (!isRouted(guildId)) {
             return;
         }
+        String reason = WakeLabels.channelReason(urgent, mention, replyToBot, looksAddressed, MODE_FAST.equals(mode));
         if (WakePolicy.holdForDigest(digestMode, quiet, direct, looksAddressed)) {
-            // Digest channel, or the server's quiet hours: no wake now, it goes out with the next digest.
-            digest.add(guildId, digestLine(place, entry, false), settings.nextRelease(guildId, System.currentTimeMillis()));
+            // Digest channel, or the server's quiet hours: no wake now, it goes out with the next digest,
+            // marked if it would have been a "respond" wake so it is handled then and not just read.
+            digest.add(guildId, digestLine(place, entry, false, "respond".equals(WakeLabels.attention(reason, isAckOnly(entry)))),
+                    settings.nextRelease(guildId, System.currentTimeMillis()));
             count(guildId, place.channelName(), quiet ? "held_quiet_hours" : "held_digest");
             return;
         }
         boolean immediate = direct || ((slow || digestMode) && looksAddressed);
-        String reason = WakeLabels.channelReason(urgent, mention, replyToBot, looksAddressed, MODE_FAST.equals(mode));
         if (!immediate && ackFilter && isAckOnly(entry) && !botPostedRecently(place.channelId())
                 && !holdOpenFor(entry.userId(), place.channelId())) {
             // "ok", "thanks", an emoji: nothing to act on by itself. It is not dropped: it goes out
@@ -712,7 +714,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                 place, immediate, perChannel, slow, keyword, reason);
     }
 
-    private WakeDigest.Line digestLine(Place place, InboxEntry e, boolean edited) {
+    private WakeDigest.Line digestLine(Place place, InboxEntry e, boolean edited, boolean respond) {
         Guild guild = null;
         try {
             var channel = jda.getGuildChannelById(place.channelId());
@@ -721,7 +723,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             guild = null;
         }
         return new WakeDigest.Line(place.channelId(), place.channelName(), e.messageId(), e.userId(), nameIn(guild, e),
-                e.receivedAt().toInstant().toEpochMilli(), e.content(), e.attachmentUrls().size(), edited);
+                e.receivedAt().toInstant().toEpochMilli(), e.content(), e.attachmentUrls().size(), edited, respond);
     }
 
     private boolean botPostedRecently(String channelId) {
@@ -927,7 +929,8 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             boolean mention = mentionsBot(message);
             boolean replyToBot = repliesToBot(message);
             Place place = placeOf(message);
-            if (digest.replaceIfHeld(guildId, digestLine(place, edited, true))) {
+            boolean fastChannel = MODE_FAST.equals(watchModeOf(message));
+            if (digest.replaceIfHeld(guildId, digestLine(place, edited, true, false))) {
                 return; // still waiting in the digest: it now carries the corrected text
             }
             if (updatePendingIfHeld("channel_message", edited, channelId)) {
@@ -936,7 +939,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             if (isRouted(guildId) && WakePolicy.holdForDigest(MODE_DIGEST.equals(watchModeOf(message)),
                     settings.inQuietHours(guildId, System.currentTimeMillis()), mention || replyToBot, false)) {
                 // An edit in a digest channel or during quiet hours is no reason to wake either.
-                digest.add(guildId, digestLine(place, edited, true), settings.nextRelease(guildId, System.currentTimeMillis()));
+                digest.add(guildId, digestLine(place, edited, true, fastChannel), settings.nextRelease(guildId, System.currentTimeMillis()));
                 return;
             }
             queueForWebhook("message_edited", edited, guildId, memberGuildIds(author), place, false, false, false, null,
@@ -1734,12 +1737,14 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                 }
                 out.append("  no reply or reaction from the bot within 10 min: ").append(none).append(" of ").append(acted + none)
                    .append(" message wake(s) (").append(Math.round(100.0 * none / Math.max(1, acted + none))).append("%)\n");
-                out.append("    by channel: ").append(outcomes.entrySet().stream()
-                        .filter(c -> c.getValue()[1] > 0)
-                        .sorted((a, b) -> b.getValue()[1] - a.getValue()[1]).limit(12)
-                        .map(c -> ("DM".equals(c.getKey()) ? "DM" : "#" + c.getKey()) + " " + c.getValue()[1] + " of "
-                                + (c.getValue()[0] + c.getValue()[1]))
-                        .collect(Collectors.joining(", "))).append("\n");
+                if (none > 0) {
+                    out.append("    by channel: ").append(outcomes.entrySet().stream()
+                            .filter(c -> c.getValue()[1] > 0)
+                            .sorted((a, b) -> b.getValue()[1] - a.getValue()[1]).limit(12)
+                            .map(c -> ("DM".equals(c.getKey()) ? "DM" : "#" + c.getKey()) + " " + c.getValue()[1] + " of "
+                                    + (c.getValue()[0] + c.getValue()[1]))
+                            .collect(Collectors.joining(", "))).append("\n");
+                }
             }
             if (!delivery.isEmpty() || outbox.size(g.getKey()) > 0) {
                 out.append("  delivery problems: ").append(delivery.isEmpty() ? "none recorded" : String.join(", ", delivery))
@@ -1810,11 +1815,14 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
      * server without a webhook.
      */
     public void pushEvent(String guildId, String type, Map<String, Object> fields) {
-        sendEvent(guildId, type, fields, List.of());
+        sendEvent(guildId, type, fields, List.of(), null);
     }
 
-    /** {@code messageIds}: channel messages this event delivers (a digest), marked handled once it is accepted. */
-    private void sendEvent(String guildId, String type, Map<String, Object> fields, List<String> messageIds) {
+    /**
+     * {@code messageIds}: channel messages this event delivers (a digest), marked handled once it
+     * is accepted. {@code attention}: the label to use instead of the usual one for this event type.
+     */
+    private void sendEvent(String guildId, String type, Map<String, Object> fields, List<String> messageIds, String attention) {
         Route route = guildId == null ? null : routes.get(guildId);
         if (route == null) {
             return;
@@ -1824,7 +1832,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             return;
         }
         count(guildId, null, type);
-        String body = eventBody(guildId, type, fields, nextSeq(guildId));
+        String body = eventBodyWith(guildId, type, fields, nextSeq(guildId), heldJson(guildId), attention);
         Delivery d = new Delivery(route, body + ",\"isRetry\":false}", body + ",\"isRetry\":true}",
                 type + " -> " + liveName(guildId), List.of(), messageIds, type, guildId, null, null);
         try {
@@ -1836,16 +1844,13 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
     }
 
     /** An event's JSON without its closing brace, so isRetry can be added per attempt. */
-    private String eventBody(String guildId, String type, Map<String, Object> fields, long seq) {
-        return eventBodyWith(guildId, type, fields, seq, heldJson(guildId));
-    }
-
-    private String eventBodyWith(String guildId, String type, Map<String, Object> fields, long seq, String heldJson) {
+    private String eventBodyWith(String guildId, String type, Map<String, Object> fields, long seq, String heldJson,
+                                 String attention) {
         StringBuilder json = new StringBuilder("{")
                 .append("\"type\":\"").append(escape(type)).append("\",")
                 .append("\"wakeId\":\"").append(escape(guildId)).append("-").append(seq).append("\",")
                 .append("\"wakeSeq\":").append(seq).append(",")
-                .append("\"attention\":\"").append(WakeLabels.eventAttention(type)).append("\",")
+                .append("\"attention\":\"").append(attention != null ? attention : WakeLabels.eventAttention(type)).append("\",")
                 .append("\"routedGuildId\":\"").append(escape(guildId)).append("\",")
                 .append("\"routedGuildName\":\"").append(escape(liveName(guildId))).append("\",")
                 .append("\"at\":\"").append(escape(compact.time(OffsetDateTime.now()))).append("\"");
@@ -2012,7 +2017,13 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         }
     }
 
-    /** Sends everything held for this server's digest as one wake. */
+    /**
+     * Sends everything held for this server's digest as one wake. Messages that would have been
+     * "respond" wakes (fast channels such as attendance, or ones that look addressed to the bot)
+     * go in {@code needsHandling} and make the whole digest {@code attention: respond}; ordinary
+     * talk goes in {@code messages}. When there is more than fits, the ones that need handling
+     * are kept and the oldest ordinary ones are left out.
+     */
     private void releaseDigest(String guildId) {
         List<WakeDigest.Line> lines = new ArrayList<>(digest.take(guildId));
         if (lines.isEmpty()) {
@@ -2020,30 +2031,47 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         }
         lines.sort((a, b) -> Long.compare(a.at(), b.at()));
         Map<String, Integer> perChannel = new LinkedHashMap<>();
+        List<WakeDigest.Line> respond = new ArrayList<>();
+        List<WakeDigest.Line> ordinary = new ArrayList<>();
         for (WakeDigest.Line l : lines) {
             perChannel.merge("#" + l.channelName() + " (" + l.channelId() + ")", 1, Integer::sum);
+            (l.respond() ? respond : ordinary).add(l);
         }
-        List<String> shown = new ArrayList<>();
-        int from = Math.max(0, lines.size() - DIGEST_LINES_IN_PUSH);
-        for (WakeDigest.Line l : lines.subList(from, lines.size())) {
-            String text = l.text().length() > DIGEST_TEXT_LIMIT
-                    ? l.text().substring(0, DIGEST_TEXT_LIMIT) + " ...(+" + (l.text().length() - DIGEST_TEXT_LIMIT) + " chars)" : l.text();
-            shown.add("#" + l.channelName() + " " + compact.time(OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(l.at()), compact.zone()))
-                    + " " + l.from() + ": " + text.replace("\n", " ")
-                    + (l.files() > 0 ? " [" + l.files() + " file(s)]" : "") + (l.edited() ? " (edited)" : "")
-                    + " (id " + l.messageId() + ")");
+        int omitted = 0;
+        if (respond.size() > DIGEST_LINES_IN_PUSH) {
+            omitted += respond.size() - DIGEST_LINES_IN_PUSH;
+            respond = respond.subList(respond.size() - DIGEST_LINES_IN_PUSH, respond.size());
+        }
+        int room = DIGEST_LINES_IN_PUSH - respond.size();
+        if (ordinary.size() > room) {
+            omitted += ordinary.size() - room;
+            ordinary = ordinary.subList(ordinary.size() - room, ordinary.size());
         }
         Map<String, Object> f = new LinkedHashMap<>();
         f.put("messageCount", lines.size());
+        f.put("needsHandlingCount", (int) lines.stream().filter(WakeDigest.Line::respond).count());
         f.put("heldSince", compact.time(OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(lines.get(0).at()), compact.zone())));
         f.put("channels", perChannel.entrySet().stream().map(e -> e.getKey() + ": " + e.getValue()).toList());
-        f.put("messages", shown);
-        f.put("omitted", from);
+        f.put("needsHandling", respond.stream().map(this::digestText).toList());
+        f.put("messages", ordinary.stream().map(this::digestText).toList());
+        f.put("omitted", omitted);
         f.put("note", "These messages did not wake you when they were posted (digest channel or quiet hours). "
-                + "Nothing here was addressed to the bot or urgent: those woke you at the time. "
-                + (from > 0 ? "The oldest " + from + " are left out here: catch_up with this guildId returns them. " : "")
+                + (respond.isEmpty() ? "Nothing here was addressed to the bot or urgent: those woke you at the time. "
+                        : "needsHandling holds posts from time-critical channels (attendance, shift swaps, delivery issues) "
+                                + "or ones that look addressed to you: handle each as you would a normal wake. messages is ordinary talk. ")
+                + (omitted > 0 ? "The oldest " + omitted + " are left out here: catch_up with this guildId returns them. " : "")
                 + "read_messages(around=id) shows any one in full.");
-        sendEvent(guildId, "channel_digest", f, lines.stream().map(WakeDigest.Line::messageId).toList());
+        sendEvent(guildId, "channel_digest", f, lines.stream().map(WakeDigest.Line::messageId).toList(),
+                respond.isEmpty() ? null : "respond");
+    }
+
+    private String digestText(WakeDigest.Line l) {
+        String text = l.text().length() > DIGEST_TEXT_LIMIT
+                ? l.text().substring(0, DIGEST_TEXT_LIMIT) + " ...(+" + (l.text().length() - DIGEST_TEXT_LIMIT) + " chars)" : l.text();
+        return "#" + l.channelName() + " " + compact.time(OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(l.at()), compact.zone()))
+                + " " + l.from() + ": " + text.replace("\n", " ")
+                + (l.files() > 0 ? " [" + l.files() + " file(s)]" : "") + (l.edited() ? " (edited)" : "")
+                + " (id " + l.messageId() + ")";
     }
 
     /** This server's wake options (timezone, quiet hours, digest times, context size). */
@@ -2081,7 +2109,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         Map<String, Object> f = new LinkedHashMap<>();
         f.put("note", note == null || note.isBlank() ? "Connection test. No action needed." : note.strip());
         long seq = nextSeq(route.guildId());
-        String body = eventBodyWith(route.guildId(), "test_ping", f, seq, "[],\"heldMessages\":[]") + ",\"isRetry\":false}";
+        String body = eventBodyWith(route.guildId(), "test_ping", f, seq, "[],\"heldMessages\":[]", null) + ",\"isRetry\":false}";
         long start = System.nanoTime();
         try {
             HttpResponse<String> response = httpClient.send(post(route, body), HttpResponse.BodyHandlers.ofString());

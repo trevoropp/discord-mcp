@@ -423,6 +423,18 @@ Remote MCP Connector:
 
 > **Safety notices.** A message that matches an urgent keyword (`WEBHOOK_URGENT_KEYWORDS`) wakes the agent and is also sent by DM straight to the people in `URGENT_NOTIFY_USER_IDS` (default: `WEBHOOK_ALERT_USER_ID`; `off` disables), at most once per channel or DM every ten minutes.
 
+#### Files and PDFs
+- [`view_attachment_sheet`](): All of a message's pictures, or a PDF's pages, as one numbered picture (up to 12 tiles); open any one at full size with `view_attachment`
+- [`view_attachment`](): now also shows a PDF one page at a time (`page`)
+- [`read_attachment_text`](): now also reads a PDF's text page by page (`pages`) and says when it looks scanned
+
+#### Round 3 additions
+- [`send_buttons`](): `userIds` sends one shared question to several people by DM; with `once=true` the first tap settles it and every other copy is closed automatically. `owner` (also on `send_form`, `request_approval`, `remind_me`, `await_reply`, `schedule_message`) is echoed in the event so the right agent picks it up when several share a server
+- [`schedule_message`](): monthly repeats: `monthly:15`, `monthly:last`, `monthly:1st-mon`, `monthly:last-tue`, `monthly:2nd-last-tue`
+- [`catch_up`](): `excludeChannelIds` for a server-wide read
+- [`get_tool_usage`](): kept per day on disk (`tool-usage.txt`), so restarts do not reset it; `days` picks the window
+- `channel_digest` events now say `attention: respond` and list `needsHandling` when they hold posts from fast channels or ones that look addressed to the bot
+
 #### Waking the Agent
 - [`get_wake_options`](), [`set_wake_options`](): Per-server quiet hours, digest times, timezone and how much earlier conversation each wake carries
 - [`test_webhook`](): Send a test wake to one server's agent and report whether its endpoint accepted it
