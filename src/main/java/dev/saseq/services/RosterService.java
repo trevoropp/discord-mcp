@@ -45,6 +45,7 @@ public class RosterService {
 
     private final JDA jda;
     private final CompactFormatter compact;
+    private final DmInboxService inbox;
     private final PersonNotesService notes;
     private final DmArchiveService dmArchive;
     private final ChannelArchiveService archive;
@@ -67,6 +68,7 @@ public class RosterService {
         this.file = inboxFilePath == null || inboxFilePath.isBlank() ? null
                 : Path.of(inboxFilePath.trim()).resolveSibling("roster.txt");
         load();
+        this.inbox = inbox;
         inbox.setRosterProvider(this::fieldsOf);
         System.out.println("Roster: " + roster.size() + " person(s) on record");
     }
@@ -104,7 +106,7 @@ public class RosterService {
         return out;
     }
 
-    @Tool(name = "set_roster", description = "Record who a Discord account is at work, so people are matched by ID instead of by guessing from names. Give the userId and fields as 'name=value; name=value', for example transporter_id=A1B2C3; payroll_name=Kristan Fernandez; position=Driver; station=DHI2. A field with an empty value is removed. Use the same field names for everyone in a business so lookups and bulk-DM placeholders work. Work identifiers only: SSNs, pay, bank details, home addresses and phone numbers are refused. To load many people at once, pass rows instead: one person per line as 'userId | name=value; name=value'.")
+    @Tool(name = "set_roster", description = "Record who a Discord account is at work, so people are matched by ID instead of by guessing from names. Give the userId and fields as 'name=value; name=value', for example transporter_id=A1B2C3; payroll_name=Kristan Fernandez; position=Driver; station=DHI2. A field with an empty value is removed. Use the same field names for everyone in a business so lookups and bulk-DM placeholders work. Work identifiers only: SSNs, pay, bank details, home addresses and phone numbers are refused. To load many people at once, pass rows instead: one person per line as 'userId | name=value; name=value'. Two fields change what the bot does: a status (or employment_status) of terminated, termed, resigned, separated, offboarded or former, or do_not_dm=yes, stops DMs to that person from every agent (bulk sends skip them; a single DM needs overrideBlock with a reason).")
     public String setRoster(@ToolParam(description = "Discord user ID (omit when using rows)", required = false) String userId,
                             @ToolParam(description = "Fields for that person: name=value; name=value", required = false) String fields,
                             @ToolParam(description = "Many people: one per line as 'userId | name=value; name=value'", required = false) String rows) {
@@ -211,7 +213,7 @@ public class RosterService {
         return out.toString().stripTrailing();
     }
 
-    @Tool(name = "person_brief", description = "Everything the bot knows about one person in a single call, instead of several lookups: who they are in each server (nickname, roles, when they joined), their roster fields, the saved notes about them, their latest DMs with the bot, and their latest posts in channels. Give userId; pass guildId to keep it to one business (that server's roles, notes and posts). Read this before handling anything personal with someone.", resultConverter = RawTextResult.class)
+    @Tool(name = "person_brief", description = "Everything the bot knows about one person in a single call, instead of several lookups: who they are in each server (nickname, roles, when they joined), their roster fields, the saved notes about them, their latest DMs with the bot, and their latest posts in channels. Give userId; pass guildId to keep it to one business (that server's roles, notes and posts). Read this before handling anything personal with someone. It also shows how many unprompted DMs the bot has sent them today (all agents together) and says when DMs to them are blocked by the roster.", resultConverter = RawTextResult.class)
     public String personBrief(@ToolParam(description = "Discord user ID") String userId,
                               @ToolParam(description = "Limit to this server", required = false) String guildId) {
         if (userId == null || userId.isBlank()) {
@@ -255,6 +257,25 @@ public class RosterService {
             for (String n : saved) {
                 out.append("- ").append(n).append("\n");
             }
+        }
+        String blockedBy = OutreachRules.blockedBy(f);
+        if (blockedBy != null) {
+            out.append("DMs to this person are blocked (").append(blockedBy).append("); a single DM needs overrideBlock with a reason.\n");
+        }
+        try {
+            String clockGuild = only != null ? only.getId() : inbox.dmRouteGuildId(user);
+            long now = System.currentTimeMillis();
+            List<ContactLedger.Contact> today = inbox.contacts().contactsSince(id, inbox.settings().startOfDay(clockGuild, now));
+            if (!today.isEmpty()) {
+                ContactLedger.Contact last = today.get(today.size() - 1);
+                out.append("Unprompted DMs from the bot today: ").append(today.size()).append(" (latest ")
+                   .append(compact.time(java.time.OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(last.at()), java.time.ZoneOffset.UTC)))
+                   .append(last.owner().isEmpty() ? "" : " by " + last.owner()).append(")\n");
+            } else {
+                out.append("Unprompted DMs from the bot today: 0\n");
+            }
+        } catch (Exception ex) {
+            // the brief is still useful without the count
         }
         List<Map.Entry<Long, String>> dms = dmArchive.conversation(id, 0, 5);
         if (!dms.isEmpty()) {

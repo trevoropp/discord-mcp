@@ -321,7 +321,7 @@ public class DmArchiveService extends ListenerAdapter {
     /**
      * DM conversations whose latest message is from the person, not the bot: sent between
      * {@code since} and {@code olderThan}, so something may still be waiting on an answer.
-     * Each entry is {userId, display name, time, text}. With a guild, only its members.
+     * Each entry is {userId, display name, time, text, messageId}. With a guild, only its members.
      */
     public List<String[]> waitingDms(OffsetDateTime since, OffsetDateTime olderThan, Guild guild) {
         Map<String, Rec> latest = new LinkedHashMap<>();
@@ -340,9 +340,177 @@ public class DmArchiveService extends ListenerAdapter {
                 continue;
             }
             out.add(new String[] {r.userId(), r.displayName(), compact.time(r.at()),
-                    r.content().isBlank() ? "(attachment)" : r.content()});
+                    r.content().isBlank() ? "(attachment)" : r.content(), r.messageId()});
         }
         return out;
+    }
+
+    /** messageId -> 0 no bot reaction, 1 seen (the eyes emoji), 2 answered by a reaction. Set by the insights service. */
+    private volatile java.util.function.ToIntFunction<String> reactionState;
+
+    public void setReactionState(java.util.function.ToIntFunction<String> reactionState) {
+        this.reactionState = reactionState;
+    }
+
+    private int reactionOf(String messageId) {
+        java.util.function.ToIntFunction<String> f = reactionState;
+        try {
+            return f == null ? 0 : f.applyAsInt(messageId);
+        } catch (Exception ex) {
+            return 0;
+        }
+    }
+
+    private static String cut(String text, int max) {
+        String flat = text.replace("\n", " ").strip();
+        return flat.length() > max ? flat.substring(0, max) + "..." : flat;
+    }
+
+    private String nameOf(Rec r, Guild guild) {
+        if (guild != null) {
+            Member m = guild.getMemberById(r.userId());
+            if (m != null) {
+                return m.getEffectiveName();
+            }
+        }
+        return r.displayName();
+    }
+
+    @Tool(name = "list_dm_conversations", description = "List the bot's DM conversations from its own archive, newest activity first, each with who wrote last and whether it is waiting on an answer. It covers the whole archive, not only conversations since the last restart, and makes no calls to Discord. Each line gives the person, their user ID, when the latest message was sent, who sent it and how it starts. A conversation whose latest message is from the person is marked 'no answer yet', unless that message is a closing thanks, or the bot reacted to it: a reaction such as a thumbs up or check mark counts as the answer, while the eyes emoji means seen and still open. Give guildId for one server's members (their nicknames are shown), withinHours to look back (default 72, max 720), limit (default 30, max 100), and waitingOnly=true for only the ones with no answer yet.", resultConverter = RawTextResult.class)
+    public String listDmConversations(@ToolParam(description = "Only conversations with members of this server", required = false) String guildId,
+                                      @ToolParam(description = "Look back this many hours (default 72, max 720)", required = false) String withinHours,
+                                      @ToolParam(description = "Max conversations (default 30, max 100)", required = false) String limit,
+                                      @ToolParam(description = "true = only conversations with no answer yet", required = false) String waitingOnly) {
+        Guild guild = null;
+        if (guildId != null && !guildId.isBlank()) {
+            guild = jda.getGuildById(guildId.trim());
+            if (guild == null) {
+                throw new IllegalArgumentException("Server not found by guildId");
+            }
+        }
+        int hours = clamp(withinHours, 72, 1, 720, "withinHours");
+        int max = clamp(limit, 30, 1, 100, "limit");
+        boolean onlyWaiting = "true".equalsIgnoreCase(waitingOnly == null ? "" : waitingOnly.trim());
+        OffsetDateTime since = OffsetDateTime.now().minusHours(hours);
+        Map<String, Rec> latest = new LinkedHashMap<>();
+        for (Rec r : records.descendingMap().values()) {
+            if (r.at().isBefore(since)) {
+                break;
+            }
+            latest.putIfAbsent(r.userId(), r);
+        }
+        String bot = jda.getSelfUser().getName();
+        List<String> lines = new ArrayList<>();
+        int total = 0;
+        int waiting = 0;
+        for (Rec r : latest.values()) {
+            if (guild != null && guild.getMemberById(r.userId()) == null) {
+                continue;
+            }
+            String text = r.content().isBlank() ? (r.attachments().isEmpty() ? "(no text)" : "(file: " + String.join(", ", r.attachments()) + ")") : cut(r.content(), 100);
+            String state;
+            boolean open = false;
+            if (r.fromBot()) {
+                state = bot + " wrote last";
+            } else if (r.attachments().isEmpty() && DmInboxService.isAckOnly(r.content(), false)) {
+                state = "they wrote last (a closing thanks)";
+            } else {
+                int reaction = reactionOf(r.messageId());
+                if (reaction == 2) {
+                    state = "they wrote last, answered with a reaction";
+                } else {
+                    open = true;
+                    state = reaction == 1 ? "they wrote last, seen (eyes) but no answer yet" : "they wrote last, no answer yet";
+                }
+            }
+            total++;
+            if (open) {
+                waiting++;
+            }
+            if (onlyWaiting && !open) {
+                continue;
+            }
+            if (lines.size() < max) {
+                lines.add("- " + nameOf(r, guild) + " (" + r.userId() + ") | " + compact.time(r.at()) + " | " + state + ": " + text);
+            }
+        }
+        if (lines.isEmpty()) {
+            return (onlyWaiting ? "No DM conversation is waiting on an answer" : "No DM conversations") + " in the last " + hours + " hour(s)"
+                    + (guild == null ? "" : " with members of " + guild.getName()) + ".";
+        }
+        return total + " DM conversation(s) in the last " + hours + " hour(s)" + (guild == null ? "" : " with members of " + guild.getName())
+                + ", " + waiting + " with no answer yet" + (lines.size() < (onlyWaiting ? waiting : total) ? "; showing " + lines.size() : "") + ":\n"
+                + String.join("\n", lines) + "\n(times " + compact.zone().getId() + ")";
+    }
+
+    @Tool(name = "get_dm_last_messages", description = "The latest DMs with several people in one call: for each user ID, the last few messages either way, with who sent each and when. Use it before messaging a list of people (coaching, reminders, follow-ups) instead of one read_private_messages per person. Up to 25 user IDs; count is how many messages per person (default 2, max 5). Read from the bot's own archive, so it makes no calls to Discord; long messages are cut at 300 characters and files are shown by name. Each person's line also says whether the conversation is waiting on the bot.", resultConverter = RawTextResult.class)
+    public String getDmLastMessages(@ToolParam(description = "Comma-separated user IDs, up to 25") String userIds,
+                                    @ToolParam(description = "Messages per person (default 2, max 5)", required = false) String count,
+                                    @ToolParam(description = "Server whose nicknames to show", required = false) String guildId) {
+        if (userIds == null || userIds.isBlank()) {
+            throw new IllegalArgumentException("userIds cannot be empty");
+        }
+        List<String> ids = new ArrayList<>();
+        for (String id : userIds.split("[,\\s]+")) {
+            if (!id.isBlank() && !ids.contains(id.trim())) {
+                ids.add(id.trim());
+            }
+        }
+        if (ids.isEmpty() || ids.size() > 25) {
+            throw new IllegalArgumentException("Give 1 to 25 user IDs");
+        }
+        int per = clamp(count, 2, 1, 5, "count");
+        Guild guild = guildId == null || guildId.isBlank() ? null : jda.getGuildById(guildId.trim());
+        Map<String, List<Rec>> found = new LinkedHashMap<>();
+        for (String id : ids) {
+            found.put(id, new ArrayList<>());
+        }
+        int full = 0;
+        for (Rec r : records.descendingMap().values()) {
+            List<Rec> list = found.get(r.userId());
+            if (list == null || list.size() >= per) {
+                continue;
+            }
+            list.add(r);
+            if (list.size() == per && ++full == ids.size()) {
+                break;
+            }
+        }
+        String bot = jda.getSelfUser().getName();
+        StringBuilder out = new StringBuilder();
+        for (Map.Entry<String, List<Rec>> e : found.entrySet()) {
+            List<Rec> list = e.getValue();
+            if (list.isEmpty()) {
+                out.append(e.getKey()).append(": no DMs on record\n");
+                continue;
+            }
+            Rec newest = list.get(0);
+            String state = newest.fromBot() ? bot + " wrote last"
+                    : newest.attachments().isEmpty() && DmInboxService.isAckOnly(newest.content(), false) ? "they wrote last (a closing thanks)"
+                    : reactionOf(newest.messageId()) == 2 ? "they wrote last, answered with a reaction" : "they wrote last, no answer yet";
+            out.append(nameOf(newest, guild)).append(" (").append(e.getKey()).append("), ").append(state).append(":\n");
+            for (int i = list.size() - 1; i >= 0; i--) {
+                Rec r = list.get(i);
+                out.append("- ").append(compact.time(r.at())).append("  ").append(r.fromBot() ? bot : nameOf(r, guild)).append(": ")
+                   .append(r.content().isBlank() ? "" : cut(r.content(), 300));
+                for (String a : r.attachments()) {
+                    out.append(" [file: ").append(a).append("]");
+                }
+                out.append("\n");
+            }
+        }
+        return out + "(times " + compact.zone().getId() + ")";
+    }
+
+    private static int clamp(String raw, int fallback, int min, int max, String name) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Math.max(min, Math.min(max, Integer.parseInt(raw.trim())));
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException(name + " must be a number");
+        }
     }
 
     /**

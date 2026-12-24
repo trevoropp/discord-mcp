@@ -226,6 +226,19 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
     private volatile java.util.function.BiFunction<String, Integer, List<String>> journalProvider;
     /** userId -> roster fields; set by the roster. */
     private volatile java.util.function.Function<String, Map<String, String>> rosterProvider;
+    /** Who wrote last in each DM conversation and how often the bot has reached out; shared by every agent. */
+    private final ContactLedger contacts;
+    /** userId -> true while an await_reply is waiting on them; set by the scheduler. */
+    private volatile java.util.function.Predicate<String> openWaitCheck;
+    /** userId -> {campaignId, when sent, preview} of the latest recent bulk DM they received; set by campaigns. */
+    private volatile java.util.function.Function<String, String[]> campaignProvider;
+    /** message ID -> the message it replies to, as a ready JSON object for the wake. Small and bounded. */
+    private final Map<String, String> replyRefs = java.util.Collections.synchronizedMap(new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > 500;
+        }
+    });
     private static final int MIN_CONTEXT_MESSAGES = 6;
     private static final int CONTEXT_TEXT_LIMIT = 500;
     private static final int JOURNAL_IN_PUSH = 3;
@@ -277,6 +290,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         this.outbox = new WakeOutbox(this.inboxFile == null ? null : this.inboxFile.resolveSibling("wake-queue.txt"));
         this.settings = new WakeSettings(this.inboxFile == null ? null : this.inboxFile.resolveSibling("wake-options.txt"), compact.zone());
         this.digest = new WakeDigest(this.inboxFile == null ? null : this.inboxFile.resolveSibling("wake-digest.txt"));
+        this.contacts = new ContactLedger(this.inboxFile == null ? null : this.inboxFile.resolveSibling("dm-contacts.txt"));
         this.seqFile = this.inboxFile == null ? null : this.inboxFile.resolveSibling("wake-seq.txt");
         loadSeq();
         this.heartbeatFile = this.inboxFile == null ? null : this.inboxFile.resolveSibling("heartbeat.txt");
@@ -359,7 +373,8 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                     + (urgentPattern == null ? "; urgent keywords off" : "; urgent keywords on")
                     + "; DM priority " + this.dmPriority.stream().map(id -> routes.get(id).guildName()).collect(Collectors.joining(" > "))
                     + (this.dmOverrides.isEmpty() ? "" : "; " + this.dmOverrides.size() + " DM override(s)")
-                    + (coalesceMillis > 0 ? "; coalescing bursts over " + (coalesceMillis / 1000.0) + "s" : "; no coalescing"));
+                    + (coalesceMillis > 0 ? "; coalescing bursts over " + (coalesceMillis / 1000.0) + "s" : "; no coalescing")
+                    + "; DM holds wait while the person is typing (per-server cap, default " + DmHold.DEFAULT_CAP_SECONDS + "s)");
             for (Guild guild : jda.getGuilds()) {
                 if (!routes.containsKey(guild.getId())) {
                     System.out.println("Message webhook: no WEBHOOK_URL_" + guild.getId() + " for server '" + guild.getName() + "', its messages are not pushed");
@@ -455,7 +470,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         return m.find() ? m.group(1).toLowerCase() : null;
     }
 
-    private String liveName(String guildId) {
+    public String liveName(String guildId) {
         Guild guild = jda.getGuildById(guildId);
         if (guild != null) {
             return guild.getName();
@@ -622,12 +637,15 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             if (author.getIdLong() == jda.getSelfUser().getIdLong() && !late) {
                 if (message.isFromGuild()) {
                     lastBotPost.put(message.getChannel().getId(), System.currentTimeMillis());
+                } else if (message.getChannelType() == ChannelType.PRIVATE) {
+                    noteOwnDm(message);
                 }
                 outcomes.noteBotAction(message.getChannel().getId(), System.currentTimeMillis());
             }
             return;
         }
         InboxEntry entry = toEntry(message);
+        rememberReply(message);
 
         if (message.getChannelType() == ChannelType.PRIVATE) {
             dmChannelIds.put(author.getId(), message.getChannel().getId());
@@ -655,7 +673,11 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             if (dmKeyword != null) {
                 escalate("u:" + author.getId(), "a DM to the bot", message, entry, dmKeyword, dmRouteGuildId(author));
             }
-            queueDm("dm_received", author, entry, dmKeyword);
+            boolean held = dmKeyword == null && holdDmThanks(author, entry);
+            contacts.noteIncoming(author.getId(), entry.receivedAt().toInstant().toEpochMilli());
+            if (!held) {
+                queueDm("dm_received", author, entry, dmKeyword);
+            }
             return;
         }
 
@@ -807,6 +829,10 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                 + "\"at\":\"" + escape(compact.time(e.receivedAt())) + "\","
                 + "\"text\":\"" + escape(e.content()) + "\""
                 + "}";
+        addHeld(guildId, json);
+    }
+
+    private void addHeld(String guildId, String json) {
         heldChatter.compute(guildId, (id, existing) -> {
             List<String> next = existing == null ? new ArrayList<>() : new ArrayList<>(existing);
             next.add(json);
@@ -815,6 +841,163 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             }
             return next;
         });
+    }
+
+    /**
+     * A closing "thanks" or "ok" in a DM that cannot be an answer to anything: the bot's last
+     * message to this person was a plain reply, it has not asked them anything or reached out to
+     * them in the last twelve hours, and nobody is waiting on a reply from them. It is not
+     * dropped: it rides along as a held message on the server's next wake. Returns true when held.
+     */
+    private boolean holdDmThanks(User author, InboxEntry entry) {
+        try {
+            if (!ackFilter || !isAckOnly(entry)) {
+                return false;
+            }
+            String route = dmRouteGuildId(author);
+            if (route == null || !routes.containsKey(route) || !settings.of(route).holdDmThanks) {
+                return false;
+            }
+            if (!contacts.thanksMayHold(author.getId(), System.currentTimeMillis())) {
+                return false;
+            }
+            java.util.function.Predicate<String> waiting = openWaitCheck;
+            if (waiting != null && waiting.test(author.getId())) {
+                return false;
+            }
+            synchronized (pending) {
+                if (pending.containsKey(senderKey("dm_received", author.getId(), null))) {
+                    return false; // their other messages are already waiting to go out: this one just joins them
+                }
+            }
+            Guild guild = jda.getGuildById(route);
+            addHeld(route, "{"
+                    + "\"channelId\":null,"
+                    + "\"channelName\":null,"
+                    + "\"dm\":true,"
+                    + "\"messageId\":\"" + escape(entry.messageId()) + "\","
+                    + "\"userId\":\"" + escape(entry.userId()) + "\","
+                    + "\"from\":\"" + escape(nameIn(guild, entry)) + "\","
+                    + "\"at\":\"" + escape(compact.time(entry.receivedAt())) + "\","
+                    + "\"text\":\"" + escape(entry.content()) + "\""
+                    + "}");
+            wakeFilter.markHandled(List.of(entry.messageId()));
+            markRead(List.of(entry.messageId()));
+            count(route, "DM", "held_ack");
+            return true;
+        } catch (Exception ex) {
+            return false; // when in doubt, wake
+        }
+    }
+
+    private static final java.util.regex.Pattern ASKS = java.util.regex.Pattern.compile(
+            "\\?|\\b(confirm|let me know|reply|respond|tell me|send me|which|choose|pick|yes or no)\\b",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** True when a message from the bot asks for an answer, so a short "ok" after it must not be held. */
+    static boolean asksSomething(String text) {
+        return text != null && ASKS.matcher(text).find();
+    }
+
+    /** Keeps the conversation state up to date when the bot itself sends a DM, whichever tool sent it. */
+    private void noteOwnDm(Message message) {
+        try {
+            boolean asks = asksSomething(message.getContentRaw()) || !message.getComponents().isEmpty();
+            long at = message.getTimeCreated().toInstant().toEpochMilli();
+            var channel = message.getChannel().asPrivateChannel();
+            User to = channel.getUser();
+            if (to != null) {
+                contacts.noteOutgoing(to.getId(), at, contacts.isReply(to.getId(), at), asks);
+            } else {
+                channel.retrieveUser().queue(
+                        u -> contacts.noteOutgoing(u.getId(), at, contacts.isReply(u.getId(), at), asks),
+                        err -> { });
+            }
+        } catch (Exception ex) {
+            // conversation state is a convenience; never let it disturb message handling
+        }
+    }
+
+    /** Remembers which message this one replies to, so the wake can show it. */
+    private void rememberReply(Message message) {
+        try {
+            Message ref = message.getReferencedMessage();
+            if (ref == null) {
+                return;
+            }
+            String from;
+            try {
+                from = compact.bestName(ref.getAuthor(), message.isFromGuild() ? message.getGuild() : null);
+            } catch (Exception ex) {
+                from = ref.getAuthor().getName();
+            }
+            String text = ref.getContentDisplay();
+            if (text.length() > 300) {
+                text = text.substring(0, 300) + "...";
+            }
+            replyRefs.put(message.getId(), "{"
+                    + "\"messageId\":\"" + escape(ref.getId()) + "\","
+                    + "\"from\":\"" + escape(from) + "\","
+                    + "\"fromBot\":" + (ref.getAuthor().getIdLong() == jda.getSelfUser().getIdLong()) + ","
+                    + "\"at\":\"" + escape(compact.time(ref.getTimeCreated())) + "\","
+                    + "\"text\":\"" + escape(text) + "\""
+                    + "}");
+        } catch (Exception ex) {
+            // a wake without the quoted message is fine
+        }
+    }
+
+    public ContactLedger contacts() {
+        return contacts;
+    }
+
+    public void setOpenWaitCheck(java.util.function.Predicate<String> check) {
+        this.openWaitCheck = check;
+    }
+
+    public void setCampaignProvider(java.util.function.Function<String, String[]> provider) {
+        this.campaignProvider = provider;
+    }
+
+    /** Discord says someone is typing. In a DM with messages already held, the hold waits for them. */
+    @Override
+    public void onRawGateway(net.dv8tion.jda.api.events.RawGatewayEvent event) {
+        try {
+            if (!"TYPING_START".equals(event.getType())) {
+                return;
+            }
+            var d = event.getPayload();
+            if (d.hasKey("guild_id") && !d.isNull("guild_id")) {
+                return; // typing in a server channel: not used
+            }
+            if (d.hasKey("user_id") && !d.isNull("user_id")) {
+                noteTyping(d.getString("user_id"));
+            }
+        } catch (Exception ex) {
+            // a missed typing signal only means the plain hold applies
+        }
+    }
+
+    void noteTyping(String userId) {
+        String key = senderKey("dm_received", userId, null);
+        synchronized (pending) {
+            Batch batch = pending.get(key);
+            if (batch == null || batch.entries.isEmpty()) {
+                return;
+            }
+            batch.lastTypingAt = System.currentTimeMillis();
+            rescheduleDm(key, batch);
+        }
+    }
+
+    /** Sets a held DM batch's timer from the typing-hold rules. Call with the pending lock held. */
+    private void rescheduleDm(String key, Batch batch) {
+        long cap = settings.of(batch.guildId).typingHoldSeconds * 1000L;
+        long fireAt = DmHold.fireAt(batch.firstAt, batch.lastMessageAt, batch.lastTypingAt, batch.lastImageOnly, coalesceMillis, cap);
+        if (batch.timer != null) {
+            batch.timer.cancel(false);
+        }
+        batch.timer = scheduler.schedule(() -> flush(key, batch), Math.max(0, fireAt - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
     }
 
     /** Where a server message was posted. For a thread, the parent is the channel the thread belongs to. */
@@ -1062,28 +1245,6 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         return "**" + selected.size() + (onlyUnread ? " unread" : "") + " DM(s):**\n" + body;
     }
 
-    /**
-     * Lists the users the bot currently has a DM conversation open with.
-     */
-    @Tool(name = "list_dm_conversations", description = "List users the bot has an open DM conversation with, newest activity first. Only conversations seen since the bot last started are included.")
-    public String listDmConversations() {
-        List<PrivateChannel> channels = jda.getPrivateChannels().stream()
-                .filter(c -> c.getUser() != null)
-                .sorted(Comparator.comparingLong(PrivateChannel::getLatestMessageIdLong).reversed())
-                .toList();
-        if (channels.isEmpty()) {
-            return "No DM conversations known since the bot started.";
-        }
-        String body = channels.stream()
-                .map(c -> {
-                    User u = c.getUser();
-                    return String.format("- user ID: %s | username: %s | display name: %s",
-                            u.getId(), u.getName(), u.getGlobalName() != null ? u.getGlobalName() : "(none)");
-                })
-                .collect(Collectors.joining("\n"));
-        return "**" + channels.size() + " DM conversation(s):**\n" + body;
-    }
-
     private String format(InboxEntry e) {
         StringBuilder sb = new StringBuilder();
         sb.append("- ").append(compact.time(e.receivedAt())).append("  ")
@@ -1152,6 +1313,10 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         String reason;
         final String urgentKeyword;
         final long firstAt = System.currentTimeMillis();
+        /** For a DM hold: when its latest message came, when the sender was last seen typing, and whether that message was files only. */
+        long lastMessageAt = firstAt;
+        long lastTypingAt;
+        boolean lastImageOnly;
         java.util.concurrent.ScheduledFuture<?> timer;
         final List<InboxEntry> entries = new ArrayList<>();
 
@@ -1204,6 +1369,12 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                     entries.addAll(held.entries);
                     batched = true;
                 }
+            } else if (immediate && "dm_received".equals(type)) {
+                // An urgent DM takes the sender's messages that were still held with it, as one wake.
+                Batch held = takePending(senderKey(type, e.userId(), null));
+                if (held != null) {
+                    entries.addAll(held.entries);
+                }
             }
             entries.add(e);
             Batch now = new Batch(type, route, guildId, memberGuildIds, place, batched, keyword);
@@ -1236,6 +1407,18 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             }
             if (!replaced) {
                 batch.entries.add(e);
+            }
+            if (!perChannel && place.channelId() == null && "dm_received".equals(type)) {
+                // A DM hold also waits while the person is still typing, within the server's cap.
+                long now = System.currentTimeMillis();
+                if (batch.entries.size() > 1 && now > batch.firstAt + coalesceMillis) {
+                    count(guildId, "DM", "held_typing"); // would have been a second wake without the typing hold
+                }
+                if (batch.entries.size() > 1) {
+                    batch.lastMessageAt = now; // the first message's time is the hold's start
+                }
+                batch.lastImageOnly = e.content().isBlank() && !e.attachmentUrls().isEmpty();
+                rescheduleDm(key, batch);
             }
             if (perChannel) {
                 // Restart the quiet timer on every message, capped by the max hold from the first one.
@@ -1567,9 +1750,35 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                 + "\"contextComplete\":" + contextComplete + ","
                 + "\"journalNotes\":" + journalJson(batch.guildId) + ","
                 + "\"senderRoster\":" + (senderCount > 1 ? "{}" : rosterJson(first.userId())) + ","
+                // The message this one answers with Discord's Reply, and the bulk DM this person last received, if any.
+                + "\"replyTo\":" + replyToJson(entries) + ","
+                + "\"campaign\":" + (dm && senderCount <= 1 ? campaignJson(first.userId()) : "null") + ","
                 + "\"heldMemberEvents\":" + heldMemberEventsJson
                 + "}";
         return json;
+    }
+
+    private String replyToJson(List<InboxEntry> entries) {
+        for (InboxEntry e : entries) {
+            String ref = replyRefs.get(e.messageId());
+            if (ref != null) {
+                return ref;
+            }
+        }
+        return "null";
+    }
+
+    private String campaignJson(String userId) {
+        try {
+            java.util.function.Function<String, String[]> provider = campaignProvider;
+            String[] c = provider == null ? null : provider.apply(userId);
+            if (c == null) {
+                return "null";
+            }
+            return "{\"campaignId\":\"" + escape(c[0]) + "\",\"sentAt\":\"" + escape(c[1]) + "\",\"preview\":\"" + escape(c[2]) + "\"}";
+        } catch (Exception ex) {
+            return "null";
+        }
     }
 
     /** The latest journal notes for this server, so the agent starts from what was already handled. */
@@ -1660,7 +1869,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         }
     }
 
-    @Tool(name = "get_push_stats", description = "How many webhook pushes (agent wakes) the bot sent, per server, event type and channel, over the last days, counted by the bot itself. Also shows wakes avoided: acknowledgement-only messages held for the next push (held_ack), member joins and leaves held (held_member_joined, held_member_left) and edits that changed nothing (skipped_unchanged_edit). For message wakes it also shows how many led to no reply or reaction from the bot in that channel or DM within 10 minutes, per channel: a high share means the channel wakes you for things that need nothing, so a slower mode (batched, slow, digest) fits it. Delivery problems (pushes queued for retry, delivered late, or given up after an hour) are listed too. Use it to see which channels cost the most wakes and to tune watch modes with set_channel_watch. Counting starts when each figure was first deployed.")
+    @Tool(name = "get_push_stats", description = "How many webhook pushes (agent wakes) the bot sent, per server, event type and channel, over the last days, counted by the bot itself. Also shows wakes avoided: acknowledgement-only messages held for the next push (held_ack, including a closing thanks in a DM), DMs that joined an open hold because the person was still typing (held_typing), member joins and leaves held (held_member_joined, held_member_left) and edits that changed nothing (skipped_unchanged_edit). For message wakes it also shows how many led to no reply or reaction from the bot in that channel or DM within 10 minutes, per channel: a high share means the channel wakes you for things that need nothing, so a slower mode (batched, slow, digest) fits it. Delivery problems (pushes queued for retry, delivered late, or given up after an hour) are listed too. Use it to see which channels cost the most wakes and to tune watch modes with set_channel_watch. Counting starts when each figure was first deployed.")
     public String getPushStats(@ToolParam(description = "How many days back, 1-35 (default 7)", required = false) String days,
                                @ToolParam(description = "Only this server", required = false) String guildId) {
         int n = 7;

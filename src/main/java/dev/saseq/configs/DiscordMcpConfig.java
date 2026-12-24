@@ -4,6 +4,7 @@ import dev.saseq.services.ChannelArchiveService;
 import dev.saseq.services.CampaignService;
 import dev.saseq.services.DiscordService;
 import dev.saseq.services.InsightsService;
+import dev.saseq.services.CommandService;
 import dev.saseq.services.InteractionService;
 import dev.saseq.services.RosterService;
 import dev.saseq.services.SchedulerService;
@@ -76,6 +77,7 @@ public class DiscordMcpConfig {
                                              CampaignService campaignService,
                                              InsightsService insightsService,
                                              WakeToolsService wakeToolsService,
+                                             CommandService commandService,
                                              ToolUsageStats toolUsageStats) {
         ToolCallbackProvider provider = MethodToolCallbackProvider.builder().toolObjects(
                 discordService,
@@ -95,6 +97,7 @@ public class DiscordMcpConfig {
                 campaignService,
                 insightsService,
                 wakeToolsService,
+                commandService,
                 userService,
                 channelService,
                 categoryService,
@@ -128,7 +131,11 @@ public class DiscordMcpConfig {
             throw new IllegalStateException("The environment variable DISCORD_TOKEN is not set. Set it to run the application.");
         }
         return JDABuilder.createDefault(token)
-                .enableIntents(GatewayIntent.GUILD_MEMBERS, GatewayIntent.GUILD_VOICE_STATES, GatewayIntent.SCHEDULED_EVENTS, GatewayIntent.MESSAGE_CONTENT)
+                .enableIntents(GatewayIntent.GUILD_MEMBERS, GatewayIntent.GUILD_VOICE_STATES, GatewayIntent.SCHEDULED_EVENTS, GatewayIntent.MESSAGE_CONTENT,
+                        // "is typing" in DMs, so a DM wake can wait for someone who is still writing
+                        GatewayIntent.DIRECT_MESSAGE_TYPING)
+                // Typing in a DM is read from the raw event: it needs no cached channel.
+                .setRawEventsEnabled(true)
                 // Load and keep the full member list of every server so lookups work for everyone, not only the owner.
                 .setMemberCachePolicy(MemberCachePolicy.ALL)
                 .setChunkingFilter(ChunkingFilter.ALL)

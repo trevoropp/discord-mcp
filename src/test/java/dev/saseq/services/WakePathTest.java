@@ -260,6 +260,45 @@ class WakePathTest {
     }
 
     @Test
+    void aClosingThanksInADmWaitsUnlessTheBotAskedSomething() throws Exception {
+        start();
+        service.settings().update(GUILD, null, null, null, 0, null); // no context fetch: there is no Discord here
+        User cara = person("504", "Cara");
+        Member member = mock(Member.class);
+        when(guild.getMember(cara)).thenReturn(member);
+        receive(dm(cara, "Can I swap my Tuesday?"));
+        awaitBody(1);
+
+        // The bot answers her with a plain reply, then she closes with thanks: nothing to act on.
+        long now = System.currentTimeMillis();
+        service.contacts().noteOutgoing("504", now, service.contacts().isReply("504", now), false);
+        receive(dm(cara, "ok thanks!"));
+        assertNoMoreRequests(1);
+
+        // The bot then asks her something: now a short "ok" is an answer and must wake.
+        service.contacts().noteOutgoing("504", System.currentTimeMillis(), true, true);
+        receive(dm(cara, "ok"));
+        Map<String, Object> answer = awaitBody(2);
+        assertEquals("dm_received", answer.get("type"));
+        assertEquals("ok", answer.get("content"));
+        List<?> held = (List<?>) answer.get("heldMessages");
+        assertEquals(1, held.size());
+        assertEquals("ok thanks!", ((Map<?, ?>) held.get(0)).get("text"));
+        assertEquals(true, ((Map<?, ?>) held.get(0)).get("dm"));
+        assertNull(answer.get("replyTo"));
+        assertNull(answer.get("campaign"));
+    }
+
+    @Test
+    void theBotAskingIsRecognisedWithOrWithoutAQuestionMark() {
+        assertTrue(DmInboxService.asksSomething("Which day do you mean?"));
+        assertTrue(DmInboxService.asksSomething("Reply ok to confirm and I'll submit it."));
+        assertTrue(DmInboxService.asksSomething("Let me know what works"));
+        assertFalse(DmInboxService.asksSomething("Got it. I've put in the request for Wed 12/23."));
+        assertFalse(DmInboxService.asksSomething(null));
+    }
+
+    @Test
     void aDigestChannelSendsOneWakeAtDigestTime() throws Exception {
         start();
         User dan = person("504", "Dan");

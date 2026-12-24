@@ -43,7 +43,10 @@ public class CampaignService {
     private final Map<String, Campaign> campaigns = new LinkedHashMap<>();
     private final SecureRandom random = new SecureRandom();
 
-    public CampaignService(JDA jda, CompactFormatter compact, DmArchiveService dmArchive,
+    /** How long after a bulk DM a person's DM wake still names it. */
+    private static final long RECENT_HOURS = 72;
+
+    public CampaignService(JDA jda, CompactFormatter compact, DmArchiveService dmArchive, DmInboxService inbox,
                            @Value("${INBOX_FILE:}") String inboxFilePath) {
         this.jda = jda;
         this.compact = compact;
@@ -51,6 +54,24 @@ public class CampaignService {
         this.file = inboxFilePath == null || inboxFilePath.isBlank() ? null
                 : Path.of(inboxFilePath.trim()).resolveSibling("campaigns.txt");
         load();
+        // A DM wake names the bulk DM its sender last received, so the agent can tell what an answer is about.
+        inbox.setCampaignProvider(this::latestFor);
+    }
+
+    /** {campaignId, when it was sent, the start of its text} for the newest bulk DM this person received in the last three days, or null. */
+    public synchronized String[] latestFor(String userId) {
+        OffsetDateTime cutoff = OffsetDateTime.now().minusHours(RECENT_HOURS);
+        Campaign latest = null;
+        for (Campaign c : campaigns.values()) {
+            if (c.at().isAfter(cutoff) && c.sent().containsKey(userId) && (latest == null || c.at().isAfter(latest.at()))) {
+                latest = c;
+            }
+        }
+        if (latest == null) {
+            return null;
+        }
+        String preview = latest.preview().length() > 120 ? latest.preview().substring(0, 120) + "..." : latest.preview();
+        return new String[] {latest.id(), compact.time(latest.at()), preview};
     }
 
     /** Records a bulk send. sent maps each recipient's user ID to the ID of the DM they received. */

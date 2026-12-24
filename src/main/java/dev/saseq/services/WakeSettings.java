@@ -33,6 +33,12 @@ public final class WakeSettings {
         public String digestTimes = DEFAULT_DIGEST_TIMES;
         public int contextMessages = DEFAULT_CONTEXT_MESSAGES;
         public int contextChars = DEFAULT_CONTEXT_CHARS;
+        /** Hours in which unprompted DMs from the bot wait until morning, e.g. "21:00-07:00"; empty = none. */
+        public String dmQuietHours = "";
+        /** Longest a DM wake waits while the person is still typing, in seconds; 0 = no typing hold. */
+        public int typingHoldSeconds = DmHold.DEFAULT_CAP_SECONDS;
+        /** A closing "thanks" in a DM waits for the next wake instead of starting one. */
+        public boolean holdDmThanks = true;
     }
 
     private final Path file;
@@ -72,6 +78,9 @@ public final class WakeSettings {
         next.digestTimes = current.digestTimes;
         next.contextMessages = current.contextMessages;
         next.contextChars = current.contextChars;
+        next.dmQuietHours = current.dmQuietHours;
+        next.typingHoldSeconds = current.typingHoldSeconds;
+        next.holdDmThanks = current.holdDmThanks;
         if (timezone != null) {
             String tz = timezone.trim();
             if (tz.isEmpty() || tz.equalsIgnoreCase("default")) {
@@ -121,6 +130,46 @@ public final class WakeSettings {
         byGuild.put(guildId, next);
         save();
         return next;
+    }
+
+    /** Changes the DM options (null = leave as is) after checking them, and saves. */
+    public synchronized Options updateDm(String guildId, String dmQuietHours, Integer typingHoldSeconds, Boolean holdDmThanks) {
+        Options next = update(guildId, null, null, null, null, null);
+        if (dmQuietHours != null) {
+            String q = dmQuietHours.trim();
+            if (q.isEmpty() || q.equalsIgnoreCase("off") || q.equalsIgnoreCase("none")) {
+                next.dmQuietHours = "";
+            } else {
+                LocalTime[] range = parseRange(q);
+                next.dmQuietHours = range[0] + "-" + range[1];
+            }
+        }
+        if (typingHoldSeconds != null) {
+            if (typingHoldSeconds != 0 && (typingHoldSeconds < 45 || typingHoldSeconds > DmHold.MAX_CAP_SECONDS)) {
+                throw new IllegalArgumentException("typingHoldSeconds must be 0 (off) or between 45 and " + DmHold.MAX_CAP_SECONDS);
+            }
+            next.typingHoldSeconds = typingHoldSeconds;
+        }
+        if (holdDmThanks != null) {
+            next.holdDmThanks = holdDmThanks;
+        }
+        byGuild.put(guildId, next);
+        save();
+        return next;
+    }
+
+    public boolean inDmQuietHours(String guildId, long nowMillis) {
+        return inQuiet(of(guildId).dmQuietHours, zone(guildId), nowMillis);
+    }
+
+    public long dmQuietEnd(String guildId, long nowMillis) {
+        return quietEnd(of(guildId).dmQuietHours, zone(guildId), nowMillis);
+    }
+
+    /** The start of today on this server's clock. */
+    public long startOfDay(String guildId, long nowMillis) {
+        return ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), zone(guildId)).toLocalDate()
+                .atStartOfDay(zone(guildId)).toInstant().toEpochMilli();
     }
 
     // ---- time rules (pure) ----
@@ -227,7 +276,8 @@ public final class WakeSettings {
         return nextRelease(o.quietHours, o.digestTimes, zone(guildId), nowMillis);
     }
 
-    // ---- persistence: guildId \t timezone \t quietHours \t digestTimes \t contextMessages \t contextChars ----
+    // ---- persistence: guildId \t timezone \t quietHours \t digestTimes \t contextMessages \t contextChars
+    //                   \t dmQuietHours \t typingHoldSeconds \t holdDmThanks (the last three added later; absent in older files) ----
 
     private void save() {
         if (file == null) {
@@ -238,7 +288,8 @@ public final class WakeSettings {
             for (Map.Entry<String, Options> e : new TreeMap<>(byGuild).entrySet()) {
                 Options o = e.getValue();
                 lines.add(String.join("\t", e.getKey(), o.timezone, o.quietHours, o.digestTimes,
-                        String.valueOf(o.contextMessages), String.valueOf(o.contextChars)));
+                        String.valueOf(o.contextMessages), String.valueOf(o.contextChars),
+                        o.dmQuietHours, String.valueOf(o.typingHoldSeconds), o.holdDmThanks ? "1" : "0"));
             }
             Path parent = file.toAbsolutePath().getParent();
             if (parent != null) {
@@ -268,6 +319,11 @@ public final class WakeSettings {
                 o.digestTimes = f[3].isBlank() ? DEFAULT_DIGEST_TIMES : f[3];
                 o.contextMessages = Integer.parseInt(f[4]);
                 o.contextChars = Integer.parseInt(f[5]);
+                if (f.length >= 9) {
+                    o.dmQuietHours = f[6];
+                    o.typingHoldSeconds = Integer.parseInt(f[7]);
+                    o.holdDmThanks = !"0".equals(f[8]);
+                }
                 byGuild.put(f[0], o);
             }
         } catch (Exception ex) {

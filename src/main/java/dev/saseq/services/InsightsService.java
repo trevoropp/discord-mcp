@@ -47,6 +47,10 @@ public class InsightsService extends ListenerAdapter {
     private final Path ackFile;
     /** Messages the bot reacted to: an acknowledgement, so they are not "unanswered". */
     private final Set<String> acked = new LinkedHashSet<>();
+    /** Messages the bot only reacted to with the eyes emoji: seen, but still waiting on an answer. */
+    private final Set<String> seen = new LinkedHashSet<>();
+    private static final String EYES = "\uD83D\uDC40";
+    private static final String SEEN_MARK = "\tseen";
 
     public InsightsService(JDA jda,
                            CompactFormatter compact,
@@ -65,18 +69,37 @@ public class InsightsService extends ListenerAdapter {
             try {
                 List<String> lines = Files.readAllLines(ackFile, StandardCharsets.UTF_8);
                 for (String line : lines.subList(Math.max(0, lines.size() - MAX_ACKED), lines.size())) {
-                    if (!line.isBlank()) {
+                    if (line.isBlank()) {
+                        continue;
+                    }
+                    if (line.endsWith(SEEN_MARK)) {
+                        String id = line.substring(0, line.length() - SEEN_MARK.length()).trim();
+                        if (!acked.contains(id)) {
+                            seen.add(id);
+                        }
+                    } else {
                         acked.add(line.trim());
+                        seen.remove(line.trim());
                     }
                 }
                 if (lines.size() > MAX_ACKED * 2) {
-                    Files.write(ackFile, acked, StandardCharsets.UTF_8);
+                    List<String> compacted = new ArrayList<>(acked);
+                    seen.forEach(id -> compacted.add(id + SEEN_MARK));
+                    Files.write(ackFile, compacted, StandardCharsets.UTF_8);
                 }
             } catch (Exception ex) {
                 System.err.println("Could not load bot reactions: " + ex.getMessage());
             }
         }
+        dmArchive.setReactionState(this::reactionState);
         jda.addEventListener(this);
+    }
+
+    /** 0 = the bot has not reacted to this message, 1 = only the eyes emoji (seen, still open), 2 = answered with a reaction. */
+    public int reactionState(String messageId) {
+        synchronized (acked) {
+            return acked.contains(messageId) ? 2 : seen.contains(messageId) ? 1 : 0;
+        }
     }
 
     @Override
@@ -84,17 +107,41 @@ public class InsightsService extends ListenerAdapter {
         if (event.getUserIdLong() != jda.getSelfUser().getIdLong()) {
             return;
         }
+        boolean eyes = false;
+        try {
+            eyes = EYES.equals(event.getEmoji().getName());
+        } catch (Exception ex) {
+            // an emoji that cannot be read counts as an ordinary reaction
+        }
+        noteBotReaction(event.getMessageId(), eyes);
+    }
+
+    /** Records a reaction by the bot: the eyes emoji marks a message as seen, any other reaction as answered. */
+    void noteBotReaction(String messageId, boolean eyes) {
+        String line;
         synchronized (acked) {
-            if (!acked.add(event.getMessageId())) {
-                return;
-            }
-            if (acked.size() > MAX_ACKED) {
-                acked.remove(acked.iterator().next());
+            if (eyes) {
+                if (acked.contains(messageId) || !seen.add(messageId)) {
+                    return;
+                }
+                if (seen.size() > MAX_ACKED) {
+                    seen.remove(seen.iterator().next());
+                }
+                line = messageId + SEEN_MARK;
+            } else {
+                seen.remove(messageId);
+                if (!acked.add(messageId)) {
+                    return;
+                }
+                if (acked.size() > MAX_ACKED) {
+                    acked.remove(acked.iterator().next());
+                }
+                line = messageId;
             }
         }
         if (ackFile != null) {
             try {
-                Files.write(ackFile, List.of(event.getMessageId()), StandardCharsets.UTF_8,
+                Files.write(ackFile, List.of(line), StandardCharsets.UTF_8,
                         StandardOpenOption.CREATE, StandardOpenOption.APPEND);
             } catch (Exception ex) {
                 // losing one acknowledgement only makes a message show as unanswered
@@ -164,6 +211,13 @@ public class InsightsService extends ListenerAdapter {
             if (!d[3].equals("(attachment)") && DmInboxService.isAckOnly(d[3], false)) {
                 continue;
             }
+            int reaction = reactionState(d[4]);
+            if (reaction == 2) {
+                continue; // the bot answered with a reaction
+            }
+            if (reaction == 1) {
+                d[3] = "[seen, eyes reaction, no answer yet] " + d[3];
+            }
             try {
                 Member member = g.getMemberById(d[0]);
                 if (member != null) {
@@ -177,7 +231,7 @@ public class InsightsService extends ListenerAdapter {
         return out;
     }
 
-    @Tool(name = "list_unanswered", description = "Find what may have slipped through: conversations in a server that ended on a team member's message with no one responding. It lists each watched channel whose latest message is from a person (not the bot), has sat for at least olderThanMinutes (default 30) within the last withinHours (default 24), and has no reaction from the bot; and each DM conversation whose latest message is from the person. A closing 'ok' or 'thanks' is not counted. These are things worth a look, not proof something was missed. Give guildId; allChannels=true includes channels that are not watched. Use it in a sweep or before a digest, and react or reply to what needs it.", resultConverter = RawTextResult.class)
+    @Tool(name = "list_unanswered", description = "Find what may have slipped through: conversations in a server that ended on a team member's message with no one responding. It lists each watched channel whose latest message is from a person (not the bot), has sat for at least olderThanMinutes (default 30) within the last withinHours (default 24), and has no reaction from the bot; and each DM conversation whose latest message is from the person and has no reaction from the bot. A reaction from the bot counts as the answer (a thumbs up, a check mark), in channels and in DMs; the eyes emoji is the exception: it means seen and still open, so the message stays on the list, marked as seen. A closing 'ok' or 'thanks' is not counted. These are things worth a look, not proof something was missed. Give guildId; allChannels=true includes channels that are not watched. Use it in a sweep or before a digest, and react or reply to what needs it.", resultConverter = RawTextResult.class)
     public String listUnanswered(@ToolParam(description = "Server to check") String guildId,
                                  @ToolParam(description = "Only messages at least this many minutes old (default 30)", required = false) String olderThanMinutes,
                                  @ToolParam(description = "Look back this many hours (default 24, max 168)", required = false) String withinHours,
@@ -192,6 +246,7 @@ public class InsightsService extends ListenerAdapter {
         List<ChannelArchiveService.Rec> tails = openTails(g, since, olderThan, "true".equalsIgnoreCase(allChannels));
         for (ChannelArchiveService.Rec r : tails) {
             out.append("- ").append(archive.channelLabel(r)).append(" (").append(r.channelId()).append("): ")
+               .append(reactionState(Long.toUnsignedString(r.id())) == 1 ? "[seen, eyes reaction, no answer yet] " : "")
                .append(archive.render(r, 220, true).substring(2)).append("\n");
         }
         List<String[]> dms = waitingDms(g, since, olderThan);

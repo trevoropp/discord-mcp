@@ -322,7 +322,8 @@ Remote MCP Connector:
 - [`delete_private_message`](): Delete a private message from a specific user
 - [`read_private_messages`](): Read private message history from a specific user (includes attachment metadata, supports `count` 1-100 and optional cursor: `before` or `after` or `around`)
 - [`check_dm_inbox`](): List DMs received by the bot since it started (unread only by default, marked read on return); optional `fromUserId` filter
-- [`list_dm_conversations`](): List users the bot has an open DM conversation with
+- [`list_dm_conversations`](): The bot's DM conversations from its own archive (not only since the last restart), newest first, with who wrote last and whether each is waiting on an answer; `guildId`, `withinHours`, `limit`, `waitingOnly`
+- [`get_dm_last_messages`](): The latest DMs with up to 25 people in one call, from the archive, instead of one read per person
 
 > [!NOTE]
 > Discord does not let a bot list or poll its DMs, so the inbox is filled by a live listener (most recent 3000 messages, oldest dropped first). A DM is marked read automatically when its webhook push is accepted (2xx) or when the bot replies to that user, so `check_dm_inbox` with the default `unreadOnly=true` returns only DMs no agent has received. Set `INBOX_FILE` to a path on persistent storage (e.g. `/data/dm-inbox.txt` on a mounted volume) to keep it across restarts; without it the inbox is memory-only.
@@ -435,6 +436,27 @@ Remote MCP Connector:
 - [`catch_up`](): `excludeChannelIds` for a server-wide read
 - [`get_tool_usage`](): kept per day on disk (`tool-usage.txt`), so restarts do not reset it; `days` picks the window
 - `channel_digest` events now say `attention: respond` and list `needsHandling` when they hold posts from fast channels or ones that look addressed to the bot
+
+#### DMs
+
+How the bot treats DMs, for every agent together. The bot is the one place that sees every DM whoever sent it, so these rules need no agent to keep its own tally.
+
+- **Typing hold.** A DM starts a short hold (45 seconds) so a thought sent in parts is one wake. The hold also waits while the person is still typing (Discord's "is typing" signal), about 15 seconds after each further message, and 40 seconds after a picture sent with no words, up to a cap counted from the first message (`typingHoldSeconds`, default 120, 0 = off, per server in `set_wake_options`). A safety keyword is never held, and takes the person's held messages with it. `get_push_stats` counts second wakes avoided as `held_typing`.
+- **Closing thanks.** A DM that only says thanks or ok rides along on the server's next wake as a held message (marked `"dm": true`) instead of starting a wake, but only when it cannot be an answer: the bot's last DM to that person was a plain reply, the bot has not asked them anything or reached out to them in the last 12 hours, the message has no attachment, and no `await_reply` is waiting on them. `holdDmThanks=false` turns it off for a server.
+- **Replies and contacts.** A DM from the bot is a reply when the person wrote in the last hour, or their latest message is still unanswered and under a day old. Anything else is the bot reaching out, counted as one contact per person (messages within two minutes of each other are one). `send_private_message`, `send_bulk_private_message` and `send_buttons` take `maxContacts` (skip anyone who has already had that many today, on the server's clock), `countsAsContact=false` (do not count this one) and `urgent=true` (send now, do not count). Send results and `person_brief` show the count.
+- **DM quiet hours.** `set_wake_options dmQuietHours=21:00-07:00` (off by default, in the server's timezone): an unprompted DM in those hours is held and sent when they end, as a scheduled job that `list_scheduled` shows and `cancel_scheduled` drops. Replies are never held; `urgent=true` sends at once. A message set up with `schedule_message` goes out at its time. A DM with buttons or a form cannot wait, so it is refused with the reason.
+- **People who have left.** A roster `status` (or `employment_status`) of terminated, termed, resigned, separated, offboarded or former, or `do_not_dm=yes`, blocks DMs to that person. Bulk sends and shared buttons skip them and say so; a single DM needs `overrideBlock` with a reason.
+- **Long messages.** `send_private_message` and `send_bulk_private_message` split a message over 2,000 characters at blank lines or line breaks (a cut code block is closed and reopened), up to 10 parts.
+- **Reactions as answers.** In `list_unanswered` and `list_dm_conversations`, a reaction from the bot counts as the answer, in channels and DMs. The eyes emoji is the exception: it means seen and still open.
+- **More in each DM wake.** `replyTo` (the message the person answered with Reply: who wrote it and how it starts) and `campaign` (`campaignId`, `sentAt`, `preview` of the bulk DM that person last received, within three days).
+
+#### Slash-command Forms
+
+- [`define_command`](): Create or change a slash command that opens a short form. A person types `/name` in the server or in their DM with the bot, fills in up to five fields, and the server's agent is woken with `form_submitted` (`command`, `formTitle`, `answers`, `attachments`, who sent it with roles and roster fields, `submittedIn`). Fields are one per line, `Label | hint | required/optional | kind`, where kind is `short`, `long`, `choice: A, B, C` or `file`. The person gets a receipt with their answers; in a DM it stays in the conversation. `dm=true` (default) also offers the command in DMs to that server's members; `adminOnly=true` shows it to server administrators only, for trying it out.
+- [`list_commands`](): What is defined, and with `name` the latest submissions of one command
+- [`delete_command`](): Remove a command
+
+Nothing appears for anyone until an agent defines a command, and free-text messages keep working as before. A command is visible to the whole server as soon as it is defined, so tell the team first. The bot needs the `applications.commands` scope in the server (included when a bot is added with the `bot` scope); the tool says so plainly if it is missing.
 
 #### Waking the Agent
 - [`get_wake_options`](), [`set_wake_options`](): Per-server quiet hours, digest times, timezone and how much earlier conversation each wake carries
