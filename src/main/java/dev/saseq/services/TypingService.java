@@ -139,7 +139,7 @@ public class TypingService extends ListenerAdapter implements DisposableBean {
         }
     }
 
-    @Tool(name = "send_typing", description = "Show the typing indicator in a channel or DM while you work on something that takes a while, so people can see a reply is coming. Give channelId, or userId for a DM. It runs for seconds (default 20, max 120) and stops by itself as soon as the bot posts or reacts there. The bot already does this automatically when someone DMs it, mentions it or replies to it, so call this only for longer work.")
+    @Tool(name = "send_typing", description = "Show the typing indicator in a channel or DM while you work on something that takes a while, so people can see a reply is coming. Give channelId, or userId for a DM. It runs for seconds (default 20, max 120) and stops by itself as soon as the bot posts or reacts there. The bot already does this automatically when someone DMs it, mentions it or replies to it, so call this only for longer work.", resultConverter = RawTextResult.class)
     public String sendTyping(@ToolParam(description = "Channel ID", required = false) String channelId,
                              @ToolParam(description = "User ID, for a DM", required = false) String userId,
                              @ToolParam(description = "How long, 5-120 seconds (default 20)", required = false) String seconds) {

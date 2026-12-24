@@ -118,7 +118,7 @@ public class ToolUsageStats implements DisposableBean {
         }
     }
 
-    @Tool(name = "get_tool_usage", description = "Server-side usage of every MCP tool over the last days: calls, total and average bytes returned (what lands in your context), largest single response, average duration and error count, plus a total per day. The figures are kept on disk, so a restart or deploy of the bot does not reset them (up to 35 days). days picks the window (default 7; 1 = today only). Use this to measure and reduce your own token cost. Pass reset=true to erase everything on record after reading it.")
+    @Tool(name = "get_tool_usage", description = "Server-side usage of every MCP tool over the last days: calls, total and average bytes returned (what lands in your context), largest single response, average duration and error count, plus a total per day. The figures are kept on disk, so a restart or deploy of the bot does not reset them (up to 35 days). days picks the window (default 7; 1 = today only). Use this to measure and reduce your own token cost. Pass reset=true to erase everything on record after reading it.", resultConverter = RawTextResult.class)
     public String getToolUsage(@ToolParam(description = "How many days back, 1-35 (default 7; 1 = today)", required = false) String days,
                                @ToolParam(description = "true = erase the record after returning it (default false)", required = false) String reset) {
         int n = 7;

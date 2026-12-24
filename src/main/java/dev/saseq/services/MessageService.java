@@ -83,7 +83,7 @@ public class MessageService {
      * @param message   The content of the message to be sent.
      * @return A confirmation message with a link to the sent message.
      */
-    @Tool(name = "send_message", description = "Send a message to a specific channel, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. To attach a file from your own workspace, send it to the bot first with: curl -sT ./file.png <bot address>/files/file.png (the bot address is this MCP endpoint without /mcp), then pass the upload:... value it answers with. Give replyToMessageId to answer a specific message the way a person uses Reply, so it is clear what you are answering. To tag someone, write @ and their name as it shows in that server (@Madi Zubatch), a role (@Full Access) or a channel (#shift-swap): the bot turns it into a real tag when exactly one person or role has that name; <@userId> also works. silent=true delivers without a phone notification, for late-night or low-priority posts. If a message only needs acknowledging, use add_reaction instead of sending a reply. A message over Discord's 2,000 character limit is sent as several messages, split at line breaks, so one call is enough for a long list.")
+    @Tool(name = "send_message", description = "Send a message to a specific channel, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. To attach a file from your own workspace, send it to the bot first with: curl -sT ./file.png <bot address>/files/file.png (the bot address is this MCP endpoint without /mcp), then pass the upload:... value it answers with. Give replyToMessageId to answer a specific message the way a person uses Reply, so it is clear what you are answering. To tag someone, write @ and their name as it shows in that server (@Madi Zubatch), a role (@Full Access) or a channel (#shift-swap): the bot turns it into a real tag when exactly one person or role has that name; <@userId> also works. silent=true delivers without a phone notification, for late-night or low-priority posts. If a message only needs acknowledging, use add_reaction instead of sending a reply. A message over Discord's 2,000 character limit is sent as several messages, split at line breaks, so one call is enough for a long list.", resultConverter = RawTextResult.class)
     public String sendMessage(@ToolParam(description = "Discord channel ID") String channelId,
                               @ToolParam(description = "Message content (may be empty when attachments are given)", required = false) String message,
                               @ToolParam(description = "Comma-separated file sources: URLs, Discord message links, or upload:... references", required = false) String attachmentUrls,
@@ -143,7 +143,7 @@ public class MessageService {
      * @param newMessage The new content for the message.
      * @return A confirmation message with a link to the edited message.
      */
-    @Tool(name = "edit_message", description = "Edit a message from a specific channel")
+    @Tool(name = "edit_message", description = "Edit a message from a specific channel", resultConverter = RawTextResult.class)
     public String editMessage(@ToolParam(description = "Discord channel ID") String channelId,
                               @ToolParam(description = "Specific message ID") String messageId,
                               @ToolParam(description = "New message content") String newMessage) {
@@ -177,7 +177,7 @@ public class MessageService {
      * @param messageId The ID of the message to be deleted.
      * @return A confirmation message indicating the message was deleted successfully.
      */
-    @Tool(name = "delete_message", description = "Delete a message from a specific channel")
+    @Tool(name = "delete_message", description = "Delete a message from a specific channel", resultConverter = RawTextResult.class)
     public String deleteMessage(@ToolParam(description = "Discord channel ID") String channelId,
                                 @ToolParam(description = "Specific message ID") String messageId) {
         if (channelId == null || channelId.isEmpty()) {
@@ -209,7 +209,7 @@ public class MessageService {
      * @param around    Optional message ID to fetch messages around this message.
      * @return A formatted string containing the retrieved messages.
      */
-    @Tool(name = "read_messages", description = "Read message history from a specific channel, oldest first. Default output is compact: one line per message with local time, the sender's name (server nickname when set), the text with mentions resolved, and attachment names; the oldest and newest message IDs are given once at the end for paging. Pass verbose=true to get per-message IDs, user IDs, usernames and mention details. Use count to limit how many messages come back, and before/after/around (message IDs) or since/until (dates) to narrow the range.")
+    @Tool(name = "read_messages", description = "Read message history from a specific channel, oldest first. Default output is compact: one line per message with local time, the sender's name (server nickname when set), the text with mentions resolved, and attachment names; the oldest and newest message IDs are given once at the end for paging. Pass verbose=true to get per-message IDs, user IDs, usernames and mention details. Use count to limit how many messages come back, and before/after/around (message IDs) or since/until (dates) to narrow the range.", resultConverter = RawTextResult.class)
     public String readMessages(@ToolParam(description = "Discord channel ID") String channelId,
                                @ToolParam(description = "Number of messages to retrieve, 1-100 (default 25)", required = false) String count,
                                @ToolParam(description = "Message ID to fetch messages before this message", required = false) String before,
@@ -283,7 +283,7 @@ public class MessageService {
         return "**Retrieved " + messages.size() + " messages:** \n" + String.join("\n", formatedMessages);
     }
 
-    @Tool(name = "create_thread", description = "Start a thread, the way a person does to keep one topic out of the main channel. Give channelId and a short name. With messageId the thread hangs off that message (for example one issue report); without it a standalone thread is created in the channel. Optionally post a first message in it. Returns the thread's ID: use it as the channelId to post or read in the thread. Messages in the thread reach the agent the same way as the channel's do.")
+    @Tool(name = "create_thread", description = "Start a thread, the way a person does to keep one topic out of the main channel. Give channelId and a short name. With messageId the thread hangs off that message (for example one issue report); without it a standalone thread is created in the channel. Optionally post a first message in it. Returns the thread's ID: use it as the channelId to post or read in the thread. Messages in the thread reach the agent the same way as the channel's do.", resultConverter = RawTextResult.class)
     public String createThread(@ToolParam(description = "Channel ID") String channelId,
                                @ToolParam(description = "Thread name, up to 100 characters") String name,
                                @ToolParam(description = "Message to start the thread from", required = false) String messageId,
@@ -315,7 +315,7 @@ public class MessageService {
         return "Thread \"" + thread.getName() + "\" created. Thread ID (use as channelId): " + thread.getId();
     }
 
-    @Tool(name = "pin_message", description = "Pin a message so it stays at the top of the channel's pinned list, for things people need to find again (a schedule, a procedure, a phone number). Pass unpin=true to remove a pin.")
+    @Tool(name = "pin_message", description = "Pin a message so it stays at the top of the channel's pinned list, for things people need to find again (a schedule, a procedure, a phone number). Pass unpin=true to remove a pin.", resultConverter = RawTextResult.class)
     public String pinMessage(@ToolParam(description = "Channel ID") String channelId,
                              @ToolParam(description = "Message ID") String messageId,
                              @ToolParam(description = "true = unpin instead", required = false) String unpin) {
@@ -338,7 +338,7 @@ public class MessageService {
      * One call that returns everything new across many channels, so a periodic sweep is a single
      * request instead of one read_messages call per channel.
      */
-    @Tool(name = "get_updates_since", description = "Return all new messages across channels since a point in time, grouped by server and channel, oldest first. Use this for a periodic sweep instead of calling read_messages on each channel. Give either sinceMinutes (e.g. 30) or since (ISO date-time). By default covers every text channel the bot can read in every server, including channels created since the last sweep; pass guildId to cover one whole server (preferred over a remembered channel list, which goes stale), or channelIds to narrow it further. Messages from bots are skipped unless includeBots is true. A channel that hits limitPerChannel is marked truncated; use read_messages with after to page it. The reply ends with nextSince: pass that value as since on the next sweep so consecutive sweeps neither overlap nor leave a gap. Output is compact by default (local time, name, text); verbose=true adds IDs, user IDs and mention details.")
+    @Tool(name = "get_updates_since", description = "Return all new messages across channels since a point in time, grouped by server and channel, oldest first. Use this for a periodic sweep instead of calling read_messages on each channel. Give either sinceMinutes (e.g. 30) or since (ISO date-time). By default covers every text channel the bot can read in every server, including channels created since the last sweep; pass guildId to cover one whole server (preferred over a remembered channel list, which goes stale), or channelIds to narrow it further. Messages from bots are skipped unless includeBots is true. A channel that hits limitPerChannel is marked truncated; use read_messages with after to page it. The reply ends with nextSince: pass that value as since on the next sweep so consecutive sweeps neither overlap nor leave a gap. Output is compact by default (local time, name, text); verbose=true adds IDs, user IDs and mention details.", resultConverter = RawTextResult.class)
     public String getUpdatesSince(@ToolParam(description = "Look back this many minutes (1-10080). Ignored if since is given.", required = false) String sinceMinutes,
                                   @ToolParam(description = "Only messages sent at or after this time. ISO date-time, e.g. 2026-10-07T08:00:00-10:00", required = false) String since,
                                   @ToolParam(description = "Comma-separated channel IDs to check. Omit to check every readable text channel in every server.", required = false) String channelIds,
@@ -559,7 +559,7 @@ public class MessageService {
      * @param emoji     The emoji to add as a reaction (can be a Unicode character or a custom emoji string).
      * @return A confirmation message with a link to the message that was reacted to.
      */
-    @Tool(name = "add_reaction", description = "React to a message with emoji, the way a person does. Any emoji works: the character itself, a common name (thumbsup, eyes, heart, tada, fire, salute, pray, joy), this server's custom emoji by name, or <:name:id>. Several at once: separate them with spaces. Reacting is the cheap way to answer when no written reply is needed, so pick the emoji that says what a person would mean: \uD83D\uDC40 seen and looking into it, \u2705 done or confirmed, \uD83D\uDC4D ok or agreed, \u2764\uFE0F or \uD83D\uDE4F thanks, \uD83C\uDF89 congratulations, \uD83D\uDD25 or \uD83D\uDCAF great work, \uD83E\uDEE1 on it, \u23F3 in progress, \u2753 need more information, \uD83D\uDCDD logged, \uD83D\uDE02 that was funny, \uD83D\uDE22 sorry to hear it. For a server message give channelId and messageId. For a DM give userId and messageId instead of channelId; that also marks the person's DMs as read.")
+    @Tool(name = "add_reaction", description = "React to a message with emoji, the way a person does. Any emoji works: the character itself, a common name (thumbsup, eyes, heart, tada, fire, salute, pray, joy), this server's custom emoji by name, or <:name:id>. Several at once: separate them with spaces. Reacting is the cheap way to answer when no written reply is needed, so pick the emoji that says what a person would mean: \uD83D\uDC40 seen and looking into it, \u2705 done or confirmed, \uD83D\uDC4D ok or agreed, \u2764\uFE0F or \uD83D\uDE4F thanks, \uD83C\uDF89 congratulations, \uD83D\uDD25 or \uD83D\uDCAF great work, \uD83E\uDEE1 on it, \u23F3 in progress, \u2753 need more information, \uD83D\uDCDD logged, \uD83D\uDE02 that was funny, \uD83D\uDE22 sorry to hear it. For a server message give channelId and messageId. For a DM give userId and messageId instead of channelId; that also marks the person's DMs as read.", resultConverter = RawTextResult.class)
     public String addReaction(@ToolParam(description = "Discord channel ID (omit when reacting to a DM)", required = false) String channelId,
                               @ToolParam(description = "Discord message ID") String messageId,
                               @ToolParam(description = "One or more emoji separated by spaces: characters, names like thumbsup, custom emoji names, or <:name:id>") String emoji,
@@ -703,7 +703,7 @@ public class MessageService {
      * @param emoji     The emoji to remove from the message (can be a Unicode character or a custom emoji string).
      * @return A confirmation message with a link to the message.
      */
-    @Tool(name = "remove_reaction", description = "Remove the bot's own reaction from a message. Emoji is given the same way as for add_reaction: the character, a common name, or a custom emoji name.")
+    @Tool(name = "remove_reaction", description = "Remove the bot's own reaction from a message. Emoji is given the same way as for add_reaction: the character, a common name, or a custom emoji name.", resultConverter = RawTextResult.class)
     public String removeReaction(@ToolParam(description = "Discord channel ID") String channelId,
                                  @ToolParam(description = "Discord message ID") String messageId,
                                  @ToolParam(description = "Emoji (Unicode or string)") String emoji) {
@@ -739,7 +739,7 @@ public class MessageService {
      * @param attachmentId Optional ID of a specific attachment (if omitted, returns all).
      * @return A formatted string containing attachment metadata.
      */
-    @Tool(name = "get_attachment", description = "Get attachment metadata (filename, size, content type, URLs) from a specific message. Returns info only, does not download files.")
+    @Tool(name = "get_attachment", description = "Get attachment metadata (filename, size, content type, URLs) from a specific message. Returns info only, does not download files.", resultConverter = RawTextResult.class)
     public String getAttachment(@ToolParam(description = "Discord channel ID") String channelId,
                                 @ToolParam(description = "Discord message ID") String messageId,
                                 @ToolParam(description = "Specific attachment ID (omit to get all attachments)", required = false) String attachmentId) {

@@ -80,7 +80,7 @@ public class PersonNotesService {
         return guild == null ? guildId : guild.getName();
     }
 
-    @Tool(name = "save_person_note", description = "Save a short, lasting note about a person so every agent remembers it: a preference, a commitment they made, a warning they were given, context for next time. Notes for the routed server arrive with every webhook push from that person as senderNotes, so write them to be useful months later: one fact per note, with the date of the event if it matters. Not for chit-chat or anything already obvious from the DM history (use search_dms for history). Pass your own server's guildId so the note stays with that business; pass guildId=all only for something every business should know.")
+    @Tool(name = "save_person_note", description = "Save a short, lasting note about a person so every agent remembers it: a preference, a commitment they made, a warning they were given, context for next time. Notes for the routed server arrive with every webhook push from that person as senderNotes, so write them to be useful months later: one fact per note, with the date of the event if it matters. Not for chit-chat or anything already obvious from the DM history (use search_dms for history). Pass your own server's guildId so the note stays with that business; pass guildId=all only for something every business should know.", resultConverter = RawTextResult.class)
     public String savePersonNote(@ToolParam(description = "Discord user ID of the person the note is about") String userId,
                                  @ToolParam(description = "Server the note belongs to, or 'all' for every server") String guildId,
                                  @ToolParam(description = "The note, at most " + MAX_NOTE_LENGTH + " characters") String note) {
@@ -104,7 +104,7 @@ public class PersonNotesService {
         return "Saved note #" + saved.id() + " about " + userId.trim() + " for " + scopeName(scope) + ".";
     }
 
-    @Tool(name = "get_person_notes", description = "Read the saved notes about a person. Pass your server's guildId to get that server's notes plus the shared ones (what a server agent should do); omit guildId or pass 'all' to see every note about them across all servers (for a coordinator or the owner). Each line starts with the note number, used by delete_person_note.")
+    @Tool(name = "get_person_notes", description = "Read the saved notes about a person. Pass your server's guildId to get that server's notes plus the shared ones (what a server agent should do); omit guildId or pass 'all' to see every note about them across all servers (for a coordinator or the owner). Each line starts with the note number, used by delete_person_note.", resultConverter = RawTextResult.class)
     public String getPersonNotes(@ToolParam(description = "Discord user ID") String userId,
                                  @ToolParam(description = "Only notes for this server plus shared ones; omit or 'all' for every note", required = false) String guildId) {
         if (userId == null || userId.isBlank()) {
@@ -125,7 +125,7 @@ public class PersonNotesService {
         return lines.isEmpty() ? "No notes saved about " + userId.trim() + "." : String.join("\n", lines);
     }
 
-    @Tool(name = "delete_person_note", description = "Delete one saved note by its number (shown by get_person_notes), for a note that is wrong or no longer true. To correct a note, delete it and save a new one.")
+    @Tool(name = "delete_person_note", description = "Delete one saved note by its number (shown by get_person_notes), for a note that is wrong or no longer true. To correct a note, delete it and save a new one.", resultConverter = RawTextResult.class)
     public String deletePersonNote(@ToolParam(description = "Note number, e.g. 12") String noteId) {
         long id;
         try {

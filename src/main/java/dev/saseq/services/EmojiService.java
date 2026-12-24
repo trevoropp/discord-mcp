@@ -47,7 +47,7 @@ public class EmojiService {
         return guild;
     }
 
-    @Tool(name = "list_emojis", description = "List all custom emojis on the server")
+    @Tool(name = "list_emojis", description = "List all custom emojis on the server", resultConverter = RawTextResult.class)
     public String listEmojis(
             @ToolParam(description = "Discord server ID", required = false) String guildId) {
 
@@ -67,7 +67,7 @@ public class EmojiService {
                         .collect(Collectors.joining("\n"));
     }
 
-    @Tool(name = "get_emoji_details", description = "Get detailed information about a specific custom emoji")
+    @Tool(name = "get_emoji_details", description = "Get detailed information about a specific custom emoji", resultConverter = RawTextResult.class)
     public String getEmojiDetails(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the emoji") String emojiId) {
@@ -94,7 +94,7 @@ public class EmojiService {
         return sb.toString();
     }
 
-    @Tool(name = "create_emoji", description = "Upload a new custom emoji to the server. Provide image as base64 (Data URI or raw) OR a direct image URL. Max 256KB")
+    @Tool(name = "create_emoji", description = "Upload a new custom emoji to the server. Provide image as base64 (Data URI or raw) OR a direct image URL. Max 256KB", resultConverter = RawTextResult.class)
     public String createEmoji(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "Emoji name (2-32 chars, alphanumeric and underscores only)") String name,
@@ -121,7 +121,7 @@ public class EmojiService {
                 "\n  • Image URL: " + emoji.getImageUrl();
     }
 
-    @Tool(name = "edit_emoji", description = "Edit an existing emoji's name or role restrictions")
+    @Tool(name = "edit_emoji", description = "Edit an existing emoji's name or role restrictions", resultConverter = RawTextResult.class)
     public String editEmoji(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the emoji to edit") String emojiId,
@@ -159,7 +159,7 @@ public class EmojiService {
         return "Updated emoji **" + updated.getName() + "** (ID: " + updated.getId() + ")";
     }
 
-    @Tool(name = "delete_emoji", description = "Permanently delete a custom emoji from the server")
+    @Tool(name = "delete_emoji", description = "Permanently delete a custom emoji from the server", resultConverter = RawTextResult.class)
     public String deleteEmoji(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the emoji to delete") String emojiId) {

@@ -109,7 +109,7 @@ public class PersonActionsService {
         return out.append("(").append(pins.size()).append(" pinned, newest first, times ").append(compact.zone().getId()).append(")").toString();
     }
 
-    @Tool(name = "forward_message", description = "Forward a message to another channel or to a person's DMs, the way a person uses Forward: the original text and its files arrive intact and marked as forwarded, with nothing to download or re-upload. Give the source channelId and messageId, then toChannelId or toUserId. An optional comment is posted right after it.")
+    @Tool(name = "forward_message", description = "Forward a message to another channel or to a person's DMs, the way a person uses Forward: the original text and its files arrive intact and marked as forwarded, with nothing to download or re-upload. Give the source channelId and messageId, then toChannelId or toUserId. An optional comment is posted right after it.", resultConverter = RawTextResult.class)
     public String forwardMessage(@ToolParam(description = "Channel the message is in") String channelId,
                                  @ToolParam(description = "Message to forward") String messageId,
                                  @ToolParam(description = "Destination channel ID", required = false) String toChannelId,
@@ -174,7 +174,7 @@ public class PersonActionsService {
         return out.toString().stripTrailing();
     }
 
-    @Tool(name = "manage_thread", description = "Manage a thread the way its owner or a moderator would. Give threadId and any of: name (rename it), archived=true to close it or archived=false to reopen it, locked=true so only moderators can reopen it or locked=false to undo that, addUserIds to bring people in, removeUserIds to take people out. A closed thread is not deleted: its messages stay and it reopens when someone posts or when you set archived=false. To reopen a closed thread also give channelId (its parent channel), since closed threads are looked up there.")
+    @Tool(name = "manage_thread", description = "Manage a thread the way its owner or a moderator would. Give threadId and any of: name (rename it), archived=true to close it or archived=false to reopen it, locked=true so only moderators can reopen it or locked=false to undo that, addUserIds to bring people in, removeUserIds to take people out. A closed thread is not deleted: its messages stay and it reopens when someone posts or when you set archived=false. To reopen a closed thread also give channelId (its parent channel), since closed threads are looked up there.", resultConverter = RawTextResult.class)
     public String manageThread(@ToolParam(description = "Thread ID") String threadId,
                                @ToolParam(description = "New name", required = false) String name,
                                @ToolParam(description = "true = close (archive), false = reopen", required = false) String archived,

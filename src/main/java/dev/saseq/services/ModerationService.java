@@ -59,7 +59,7 @@ public class ModerationService {
         }
     }
 
-    @Tool(name = "kick_member", description = "Kicks a member from the server. The user can rejoin with a new invite.")
+    @Tool(name = "kick_member", description = "Kicks a member from the server. The user can rejoin with a new invite.", resultConverter = RawTextResult.class)
     public String kickMember(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the user to kick") String userId,
@@ -80,7 +80,7 @@ public class ModerationService {
         }
     }
 
-    @Tool(name = "ban_member", description = "Bans a user from the server, preventing them from rejoining. Optionally deletes their recent messages.")
+    @Tool(name = "ban_member", description = "Bans a user from the server, preventing them from rejoining. Optionally deletes their recent messages.", resultConverter = RawTextResult.class)
     public String banMember(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the user to ban") String userId,
@@ -112,7 +112,7 @@ public class ModerationService {
         }
     }
 
-    @Tool(name = "unban_member", description = "Removes a ban from a user, allowing them to rejoin the server.")
+    @Tool(name = "unban_member", description = "Removes a ban from a user, allowing them to rejoin the server.", resultConverter = RawTextResult.class)
     public String unbanMember(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the user to unban") String userId,
@@ -134,7 +134,7 @@ public class ModerationService {
         }
     }
 
-    @Tool(name = "timeout_member", description = "Disables communication for a member for a specified duration (Timeout/Mute). Max 28 days.")
+    @Tool(name = "timeout_member", description = "Disables communication for a member for a specified duration (Timeout/Mute). Max 28 days.", resultConverter = RawTextResult.class)
     public String timeoutMember(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the member to timeout") String userId,
@@ -164,7 +164,7 @@ public class ModerationService {
         }
     }
 
-    @Tool(name = "remove_timeout", description = "Removes a timeout (unmute) from a member before it expires.")
+    @Tool(name = "remove_timeout", description = "Removes a timeout (unmute) from a member before it expires.", resultConverter = RawTextResult.class)
     public String removeTimeout(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the member to remove timeout from") String userId,
@@ -185,7 +185,7 @@ public class ModerationService {
         }
     }
 
-    @Tool(name = "set_nickname", description = "Changes a member's nickname on the server. Pass empty or null nick to reset to original username.")
+    @Tool(name = "set_nickname", description = "Changes a member's nickname on the server. Pass empty or null nick to reset to original username.", resultConverter = RawTextResult.class)
     public String setNickname(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the user") String userId,
@@ -210,7 +210,7 @@ public class ModerationService {
         }
     }
 
-    @Tool(name = "get_bans", description = "Returns a list of banned users on the server with ban reasons.")
+    @Tool(name = "get_bans", description = "Returns a list of banned users on the server with ban reasons.", resultConverter = RawTextResult.class)
     public String getBans(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "Maximum number of results to return (default 50)", required = false) String limit) {

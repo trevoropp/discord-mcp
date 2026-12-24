@@ -86,7 +86,7 @@ public class ScheduledEventService {
         return sb.toString();
     }
 
-    @Tool(name = "create_guild_scheduled_event", description = "Schedule a new event on the server (voice, stage, or external)")
+    @Tool(name = "create_guild_scheduled_event", description = "Schedule a new event on the server (voice, stage, or external)", resultConverter = RawTextResult.class)
     public String createScheduledEvent(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "Name of the event") String name,
@@ -131,7 +131,7 @@ public class ScheduledEventService {
         return "Created scheduled event:\n" + formatEvent(event);
     }
 
-    @Tool(name = "edit_guild_scheduled_event", description = "Modify details of an existing event or change its status (start, complete, cancel)")
+    @Tool(name = "edit_guild_scheduled_event", description = "Modify details of an existing event or change its status (start, complete, cancel)", resultConverter = RawTextResult.class)
     public String editScheduledEvent(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the scheduled event") String eventId,
@@ -163,7 +163,7 @@ public class ScheduledEventService {
         return "Successfully updated scheduled event: " + event.getName() + " (ID: " + event.getId() + ")";
     }
 
-    @Tool(name = "delete_guild_scheduled_event", description = "Permanently delete a scheduled event")
+    @Tool(name = "delete_guild_scheduled_event", description = "Permanently delete a scheduled event", resultConverter = RawTextResult.class)
     public String deleteScheduledEvent(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the scheduled event") String eventId) {
@@ -175,7 +175,7 @@ public class ScheduledEventService {
         return "Successfully deleted scheduled event: " + eventName + " (ID: " + eventId + ")";
     }
 
-    @Tool(name = "list_guild_scheduled_events", description = "List all active and scheduled events on the server")
+    @Tool(name = "list_guild_scheduled_events", description = "List all active and scheduled events on the server", resultConverter = RawTextResult.class)
     public String listScheduledEvents(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "Whether to include interested user count (default true)", required = false) String withUserCount) {
@@ -203,7 +203,7 @@ public class ScheduledEventService {
                         .collect(Collectors.joining("\n"));
     }
 
-    @Tool(name = "get_guild_scheduled_event_users", description = "Get list of users interested in a scheduled event")
+    @Tool(name = "get_guild_scheduled_event_users", description = "Get list of users interested in a scheduled event", resultConverter = RawTextResult.class)
     public String getScheduledEventUsers(
             @ToolParam(description = "Discord server ID", required = false) String guildId,
             @ToolParam(description = "ID of the scheduled event") String eventId,
