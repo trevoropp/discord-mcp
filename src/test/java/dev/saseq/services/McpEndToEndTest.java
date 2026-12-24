@@ -188,6 +188,25 @@ class McpEndToEndTest {
     }
 
     @Test
+    void aToolIsDescribedToAgentsTheWayItAlwaysWas() throws Exception {
+        List<?> tools = (List<?>) rpc("tools/list", "{}").get("tools");
+        Map<?, ?> send = (Map<?, ?>) tools.stream().filter(t -> "send_message".equals(((Map<?, ?>) t).get("name"))).findFirst().orElseThrow();
+        assertTrue(String.valueOf(send.get("description")).startsWith("Send a message to a specific channel"), String.valueOf(send.get("description")));
+        Map<?, ?> schema = (Map<?, ?>) send.get("inputSchema");
+        assertEquals("object", schema.get("type"), String.valueOf(schema));
+        // only the channel is required; everything else is optional text with its own description
+        assertEquals(List.of("channelId"), schema.get("required"), String.valueOf(schema));
+        Map<?, ?> properties = (Map<?, ?>) schema.get("properties");
+        assertEquals(java.util.Set.of("channelId", "message", "attachmentUrls", "replyToMessageId", "silent"), properties.keySet(), String.valueOf(schema));
+        for (Object value : properties.values()) {
+            Map<?, ?> property = (Map<?, ?>) value;
+            assertEquals("string", property.get("type"), String.valueOf(schema));
+            assertTrue(property.get("description") != null && !String.valueOf(property.get("description")).isBlank(), String.valueOf(schema));
+        }
+        assertEquals(Boolean.FALSE, schema.get("additionalProperties"), String.valueOf(schema));
+    }
+
+    @Test
     void aToolCallComesBackAsItsPlainText() throws Exception {
         Map<String, Object> result = call("list_scheduled", "{}");
         Map<?, ?> content = firstContent(result);
