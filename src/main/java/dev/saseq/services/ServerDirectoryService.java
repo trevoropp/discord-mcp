@@ -508,6 +508,30 @@ public class ServerDirectoryService extends ListenerAdapter {
         });
     }
 
+    /** True when this person is a configured approver, or an owner, administrator or approver-role holder in any server the bot is in. */
+    public boolean isApproverUser(String userId) {
+        if (userId == null || userId.isBlank()) {
+            return false;
+        }
+        if (approverIds.contains(userId.trim())) {
+            return true;
+        }
+        for (Guild guild : jda.getGuilds()) {
+            try {
+                Member member = guild.getMemberById(userId.trim());
+                if (member == null) {
+                    member = guild.retrieveMemberById(userId.trim()).complete();
+                }
+                if (member != null && isApprover(member)) {
+                    return true;
+                }
+            } catch (Exception ex) {
+                // not a member of this server
+            }
+        }
+        return false;
+    }
+
     public boolean isApprover(Member member) {
         if (approverIds.contains(member.getId()) || member.isOwner() || member.hasPermission(Permission.ADMINISTRATOR)) {
             return true;

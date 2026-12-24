@@ -303,6 +303,9 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         if (byDm == inChannel) {
             throw new IllegalArgumentException("Give exactly one of approverUserId or approvalChannelId");
         }
+        if (byDm && !directory.isApproverUser(approverUserId)) {
+            throw new IllegalArgumentException("That person is not an approver. Ask someone who is (an owner, an administrator, or a configured approver), or use approvalChannelId.");
+        }
         String target;
         String targetGuild = null;
         if (toChannel) {
@@ -764,6 +767,10 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
             String who = nameOf(user, member);
             if (p == null) {
                 event.reply("This is no longer active.").setEphemeral(true).queue();
+                return;
+            }
+            if (!allowed(p, user, member)) {
+                event.reply("This one is not for you to answer.").setEphemeral(true).queue();
                 return;
             }
             if (id.startsWith("ixe:")) {
