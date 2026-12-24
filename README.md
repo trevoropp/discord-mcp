@@ -430,6 +430,7 @@ Remote MCP Connector:
 
 #### Round 3 additions
 - [`send_buttons`](): `userIds` sends one shared question to several people by DM; with `once=true` the first tap settles it and every other copy is closed automatically. `owner` (also on `send_form`, `request_approval`, `remind_me`, `await_reply`, `schedule_message`) is echoed in the event so the right agent picks it up when several share a server
+- [`send_buttons`]() options for first-come questions: `slots` (how many people can take it before it closes), `showNames` (default off for `userIds`: the others are only told it has been filled; `closedText` sets that wording) and `dryRun` (with `userIds`: list the recipients and send nothing)
 - [`schedule_message`](): monthly repeats: `monthly:15`, `monthly:last`, `monthly:1st-mon`, `monthly:last-tue`, `monthly:2nd-last-tue`
 - [`catch_up`](): `excludeChannelIds` for a server-wide read
 - [`get_tool_usage`](): kept per day on disk (`tool-usage.txt`), so restarts do not reset it; `days` picks the window

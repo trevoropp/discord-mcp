@@ -241,7 +241,7 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
 
     // ---- tools ----
 
-    @Tool(name = "send_buttons", description = "Post a message with buttons, so people answer with one tap and you get an exact answer instead of free text to interpret. Good for: a yes/no, picking an option, 'I can cover', acknowledging an announcement. Give channelId (or userId for a DM), the message, and buttons as comma-separated labels (up to 5). who limits who may answer: anyone (default), approvers (Full Access, admins and listed approvers), or comma-separated user IDs. once=true (the default) takes the first answer, shows who chose what on the message and removes the buttons; once=false lets everyone answer, each person's latest answer is kept, and the buttons stay. Each answer reaches the server's agent as a button_clicked event (label, who, roles), and get_responses lists all answers and who has not answered. @Name, @Role and #channel in the message become real tags. To ask several people the same thing privately, give userIds instead of channelId or userId: each person gets the buttons by DM as one shared question, and with once=true the first tap on any copy settles it (a shift to cover, a route to claim): every other copy is updated to show who took it and its buttons are removed. Pass owner (your agent name) when several agents share a server; it comes back in the event.")
+    @Tool(name = "send_buttons", description = "Post a message with buttons, so people answer with one tap and you get an exact answer instead of free text to interpret. Good for: a yes/no, picking an option, 'I can cover', acknowledging an announcement. Give channelId (or userId for a DM), the message, and buttons as comma-separated labels (up to 5). who limits who may answer: anyone (default), approvers (Full Access, admins and listed approvers), or comma-separated user IDs. once=true (the default) takes the first answer, shows who chose what on the message and removes the buttons; once=false lets everyone answer, each person's latest answer is kept, and the buttons stay. Each answer reaches the server's agent as a button_clicked event (label, who, roles), and get_responses lists all answers and who has not answered. @Name, @Role and #channel in the message become real tags. To ask several people the same thing privately, give userIds instead of channelId or userId: each person gets the buttons by DM as one shared question, and with once=true the first tap on any copy settles it (a shift to cover, a route to claim): every other copy is closed and its buttons are removed. By default the others are only told it has been filled, not who took it (closedText changes the wording; showNames=true shows the name). slots lets more than one person take it: with slots=3 the first three taps each get a place and it closes after the third, so several open seats need only one message per person. dryRun=true with userIds lists who would get it and sends nothing; use it before a large send. Pass owner (your agent name) when several agents share a server; it comes back in the event.")
     public String sendButtons(@ToolParam(description = "The message text") String message,
                               @ToolParam(description = "Button labels, comma-separated, up to 5, e.g. Approve, Deny") String buttons,
                               @ToolParam(description = "Channel ID", required = false) String channelId,
@@ -249,20 +249,37 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
                               @ToolParam(description = "anyone (default), approvers, or comma-separated user IDs allowed to answer", required = false) String who,
                               @ToolParam(description = "true (default) = first answer wins and buttons are removed; false = everyone can answer", required = false) String once,
                               @ToolParam(description = "Several user IDs, comma-separated (up to 25): each gets the same buttons by DM as one shared question", required = false) String userIds,
-                              @ToolParam(description = "Your agent or reader name; comes back as owner in the button_clicked event, so the right agent picks it up when several share a server", required = false) String owner) {
+                              @ToolParam(description = "Your agent or reader name; comes back as owner in the button_clicked event, so the right agent picks it up when several share a server", required = false) String owner,
+                              @ToolParam(description = "With once=true: how many people can take it before it closes (default 1), e.g. 3 open seats", required = false) String slots,
+                              @ToolParam(description = "true = when it closes, show who took it; false = only say it has been filled. Default: false for userIds (private DMs), true for a channel post", required = false) String showNames,
+                              @ToolParam(description = "What the others see when it closes without names (default: This has been filled.)", required = false) String closedText,
+                              @ToolParam(description = "With userIds: true = list who would get it and show the message, and send nothing", required = false) String dryRun) {
         if (message == null || message.isBlank()) {
             throw new IllegalArgumentException("message cannot be empty");
         }
         List<String> labels = labelsOf(buttons, 5);
         boolean firstWins = once == null || once.isBlank() || "true".equalsIgnoreCase(once.trim());
-        if (userIds != null && !userIds.isBlank()) {
+        int places = ClaimRules.slots(slots);
+        if (places > 1 && !firstWins) {
+            throw new IllegalArgumentException("slots only applies with once=true (with once=false everyone can answer)");
+        }
+        if (closedText != null && closedText.length() > 200) {
+            throw new IllegalArgumentException("closedText is at most 200 characters");
+        }
+        boolean shared = userIds != null && !userIds.isBlank();
+        boolean names = showNames == null || showNames.isBlank() ? !shared : "true".equalsIgnoreCase(showNames.trim());
+        if (shared) {
             if ((channelId != null && !channelId.isBlank()) || (userId != null && !userId.isBlank())) {
                 throw new IllegalArgumentException("Give userIds alone, without channelId or userId");
             }
-            return sendSharedButtons(message, labels, userIds, firstWins, owner);
+            return sendSharedButtons(message, labels, userIds, firstWins, owner, places, names, closedText, "true".equalsIgnoreCase(dryRun));
         }
         MessageChannel channel = channelOrDm(channelId, userId);
         boolean dm = channelId == null || channelId.isBlank();
+        if ("true".equalsIgnoreCase(dryRun)) {
+            return "Dry run, nothing sent. This would go to " + (dm ? "a DM with user " + userId.trim() : "#" + channel.getName())
+                    + " with buttons [" + String.join("] [", labels) + "]:\n" + message;
+        }
         Prompt p = new Prompt();
         p.id = newId();
         p.kind = "buttons";
@@ -277,6 +294,7 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         if (owner != null && !owner.isBlank()) {
             p.data.put("owner", owner.trim());
         }
+        claimOptions(p, places, names, closedText);
         List<Button> row = new ArrayList<>();
         for (int i = 0; i < labels.size(); i++) {
             row.add(button("ix:" + p.id + ":" + i, labels.get(i)));
@@ -285,8 +303,27 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         p.channelId = channel.getId();
         p.messageId = sent.getId();
         remember(p);
-        return "Posted with buttons [" + String.join("] [", labels) + "]. Message ID " + sent.getId()
+        return "Posted with buttons [" + String.join("] [", labels) + "]" + (places > 1 ? ", " + places + " places" : "")
+                + ". Message ID " + sent.getId()
                 + ". Answers arrive as button_clicked events; get_responses with this message ID lists them. Link: " + sent.getJumpUrl();
+    }
+
+    private static void claimOptions(Prompt p, int places, boolean showNames, String closedText) {
+        if (places > 1) {
+            p.data.put("slots", String.valueOf(places));
+        }
+        p.data.put("showNames", showNames ? "1" : "0");
+        if (closedText != null && !closedText.isBlank()) {
+            p.data.put("closedText", closedText.strip());
+        }
+    }
+
+    private static int slotsOf(Prompt p) {
+        try {
+            return Math.max(1, Integer.parseInt(p.data.getOrDefault("slots", "1")));
+        } catch (NumberFormatException ex) {
+            return 1;
+        }
     }
 
     private static final int MAX_SHARED_RECIPIENTS = 25;
@@ -296,7 +333,8 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
      * {@code firstWins} the first tap on any copy settles it, and every other copy is updated to
      * show who took it and loses its buttons, so nobody else can claim what is already gone.
      */
-    private String sendSharedButtons(String message, List<String> labels, String userIds, boolean firstWins, String owner) {
+    private String sendSharedButtons(String message, List<String> labels, String userIds, boolean firstWins, String owner,
+                                     int places, boolean showNames, String closedText, boolean dryRun) {
         List<String> ids = new ArrayList<>();
         for (String id : userIds.split(",")) {
             String trimmed = id.trim();
@@ -306,6 +344,28 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         }
         if (ids.isEmpty() || ids.size() > MAX_SHARED_RECIPIENTS) {
             throw new IllegalArgumentException("Give 1 to " + MAX_SHARED_RECIPIENTS + " user IDs");
+        }
+        if (dryRun) {
+            List<String> would = new ArrayList<>();
+            List<String> problems = new ArrayList<>();
+            for (String id : ids) {
+                try {
+                    User user = jda.retrieveUserById(id).complete();
+                    if (user.isBot()) {
+                        problems.add(id + " (a bot)");
+                    } else {
+                        would.add((user.getGlobalName() != null ? user.getGlobalName() : user.getName()) + " (" + id + ")");
+                    }
+                } catch (Exception ex) {
+                    problems.add(id + " (" + ex.getMessage() + ")");
+                }
+            }
+            return "Dry run, nothing sent. " + would.size() + " recipient(s): " + String.join(", ", would) + "."
+                    + (problems.isEmpty() ? "" : " Would be skipped: " + String.join("; ", problems) + ".")
+                    + " Buttons [" + String.join("] [", labels) + "]"
+                    + (firstWins ? ", " + places + " place(s); when it closes the others see "
+                            + (showNames ? "who took it" : "\"" + ClaimRules.closedLine(false, "", List.of(), closedText, "") + "\"") : ", everyone can answer")
+                    + ". Message as it would be sent:\n" + message;
         }
         Prompt p = new Prompt();
         p.id = newId();
@@ -318,6 +378,7 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         if (owner != null && !owner.isBlank()) {
             p.data.put("owner", owner.trim());
         }
+        claimOptions(p, places, showNames, closedText);
         List<Button> row = new ArrayList<>();
         for (int i = 0; i < labels.size(); i++) {
             row.add(button("ix:" + p.id + ":" + i, labels.get(i)));
@@ -364,27 +425,36 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         }
         return "Sent by DM to " + copies.size() + " of " + ids.size() + " (" + String.join(", ", reached) + ") with buttons ["
                 + String.join("] [", labels) + "], as one shared question"
-                + (firstWins ? ": the first tap settles it and the other copies are closed automatically" : ": everyone can answer") + ". "
+                + (firstWins ? (places > 1 ? ": the first " + places + " taps each take a place, then" : ": the first tap settles it and")
+                        + " the other copies are closed automatically, " + (showNames ? "showing who took it" : "without saying who took it")
+                        : ": everyone can answer") + ". "
                 + "Prompt ID " + p.id + " (get_responses takes it, or any copy's message ID). Answers arrive as button_clicked events."
                 + (failed.isEmpty() ? "" : " Could not reach: " + String.join("; ", failed) + ".");
     }
 
-    /** After a first-wins tap on a shared question: shows the outcome on every other copy and removes its buttons. */
-    private void closeOtherCopies(Prompt p, String clickedMessageId, String outcome) {
+    /**
+     * Once a shared question is full: shows the outcome on every copy that is still open and
+     * removes its buttons. The people who hold a place keep their own confirmation. Runs on the
+     * worker thread, one copy after another.
+     */
+    private void closeOtherCopies(Prompt p, String line) {
         String copies = p.data.get("copies");
         if (copies == null || copies.isBlank()) {
             return;
         }
         String text = p.data.getOrDefault("text", "");
+        List<String> holders;
+        synchronized (prompts) {
+            holders = p.clicks.stream().map(Click::userId).toList();
+        }
         for (String copy : copies.split(";")) {
             String[] c = copy.split(":");
-            if (c.length != 3 || c[2].equals(clickedMessageId)) {
+            if (c.length != 3 || holders.contains(c[0])) {
                 continue;
             }
             try {
-                jda.retrieveUserById(c[0]).flatMap(User::openPrivateChannel)
-                        .flatMap(channel -> channel.editMessageById(c[2], text + "\n\n" + outcome).setComponents(List.of()))
-                        .queue(null, err -> System.err.println("Could not close a shared button copy for " + c[0] + ": " + err.getMessage()));
+                var channel = jda.retrieveUserById(c[0]).complete().openPrivateChannel().complete();
+                channel.editMessageById(c[2], text + "\n\n" + line).setComponents(List.of()).complete();
             } catch (Exception ex) {
                 System.err.println("Could not close a shared button copy for " + c[0] + ": " + ex.getMessage());
             }
@@ -564,6 +634,10 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
            .append(text.length() > 150 ? text.substring(0, 150) + "..." : text).append("\n");
         Set<String> answered = new LinkedHashSet<>();
         synchronized (prompts) {
+            if (p.kind.equals("buttons") && p.once && slotsOf(p) > 1) {
+                out.append("Places: ").append(p.clicks.size()).append(" of ").append(slotsOf(p)).append(" taken")
+                   .append(p.resolved ? " (closed)" : "").append("\n");
+            }
             if (p.clicks.isEmpty()) {
                 out.append("No answers yet.\n");
             }
@@ -757,32 +831,80 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
 
     private void buttonClick(ButtonInteractionEvent event, Prompt p, int index, User user, Member member, String who) {
         String label = p.labels.get(Math.max(0, Math.min(index, p.labels.size() - 1)));
-        int total;
-        synchronized (prompts) {
-            if (p.once && p.resolved) {
-                event.reply("This was already answered.").setEphemeral(true).queue();
-                return;
+        if (!p.once) {
+            int total;
+            synchronized (prompts) {
+                p.clicks.removeIf(c -> c.userId().equals(user.getId()));
+                p.clicks.add(new Click(user.getId(), label, OffsetDateTime.now(), ""));
+                total = p.clicks.size();
+                save();
             }
-            p.clicks.removeIf(c -> c.userId().equals(user.getId()));
-            p.clicks.add(new Click(user.getId(), label, OffsetDateTime.now(), ""));
-            if (p.once) {
-                p.resolved = true;
-            }
-            total = p.clicks.size();
-            save();
-        }
-        if (p.once) {
-            String outcome = "**" + label + "**: " + who + ", " + stamp();
-            event.editMessage(event.getMessage().getContentRaw() + "\n\n" + outcome).setComponents(List.of()).queue();
-            String clicked = event.getMessageId();
-            worker.submit(() -> closeOtherCopies(p, clicked, outcome));
-        } else {
             event.reply("Recorded: " + label).setEphemeral(true).queue();
+            Map<String, Object> f = eventFields(p, user, member);
+            f.put("label", label);
+            f.put("once", false);
+            f.put("answersSoFar", total);
+            push(p, "button_clicked", f);
+            return;
+        }
+        // First come, first served, for as many places as the question has.
+        int slots = slotsOf(p);
+        boolean showNames = !"0".equals(p.data.get("showNames"));
+        String closedText = p.data.get("closedText");
+        ClaimRules.Result result;
+        int position;
+        List<String> names;
+        synchronized (prompts) {
+            result = ClaimRules.decide(p.clicks.stream().map(Click::userId).toList(), user.getId(), slots, p.resolved);
+            if (result == ClaimRules.Result.CLAIMED || result == ClaimRules.Result.CLAIMED_AND_FULL) {
+                p.clicks.add(new Click(user.getId(), label, OffsetDateTime.now(), ""));
+                String before = p.data.getOrDefault("claimNames", "");
+                p.data.put("claimNames", before.isEmpty() ? who : before + "\n" + who);
+                if (result == ClaimRules.Result.CLAIMED_AND_FULL) {
+                    p.resolved = true;
+                }
+                save();
+            }
+            position = p.clicks.size();
+            names = List.of(p.data.getOrDefault("claimNames", "").split("\n"));
+        }
+        if (result == ClaimRules.Result.ALREADY_FULL) {
+            event.reply(ClaimRules.closedLine(false, label, List.of(), closedText, stamp())).setEphemeral(true).queue();
+            return;
+        }
+        if (result == ClaimRules.Result.ALREADY_CLAIMED) {
+            event.reply("You already answered this.").setEphemeral(true).queue();
+            return;
+        }
+        boolean full = result == ClaimRules.Result.CLAIMED_AND_FULL;
+        String own = ClaimRules.ownLine(label, who, stamp(), position, slots);
+        String closing = ClaimRules.closedLine(showNames, label, names, closedText, stamp());
+        if (p.data.containsKey("copies")) {
+            // A shared question by DM: the person's own copy confirms their place and loses its buttons;
+            // the copies still open are closed once the last place is taken.
+            event.editMessage(event.getMessage().getContentRaw() + "\n\n" + own).setComponents(List.of()).queue();
+            if (full) {
+                worker.submit(() -> closeOtherCopies(p, closing));
+            }
+        } else if (showNames) {
+            // One message everyone sees: each taker is added to it, and the buttons go when it is full.
+            var edit = event.editMessage(event.getMessage().getContentRaw() + (position == 1 ? "\n\n" : "\n") + own);
+            if (full) {
+                edit = edit.setComponents(List.of());
+            }
+            edit.queue();
+        } else if (full) {
+            event.editMessage(event.getMessage().getContentRaw() + "\n\n" + closing).setComponents(List.of()).queue();
+        } else {
+            event.reply("Recorded: " + label + " (" + position + " of " + slots + ")").setEphemeral(true).queue();
         }
         Map<String, Object> f = eventFields(p, user, member);
         f.put("label", label);
-        f.put("once", p.once);
-        f.put("answersSoFar", total);
+        f.put("once", true);
+        f.put("answersSoFar", position);
+        f.put("slots", slots);
+        f.put("slotsFilled", position);
+        f.put("closed", full);
         push(p, "button_clicked", f);
     }
 
