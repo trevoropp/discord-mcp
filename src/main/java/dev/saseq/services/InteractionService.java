@@ -241,7 +241,7 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
 
     // ---- tools ----
 
-    @Tool(name = "send_buttons", description = "Post a message with buttons, so people answer with one tap and you get an exact answer instead of free text to interpret. Good for: a yes/no, picking an option, 'I can cover', acknowledging an announcement. Give channelId (or userId for a DM), the message, and buttons as comma-separated labels (up to 5). who limits who may answer: anyone (default), approvers (Full Access, admins and listed approvers), or comma-separated user IDs. once=true (the default) takes the first answer, shows who chose what on the message and removes the buttons; once=false lets everyone answer, each person's latest answer is kept, and the buttons stay. Each answer reaches the server's agent as a button_clicked event (label, who, roles), and get_responses lists all answers and who has not answered. @Name, @Role and #channel in the message become real tags. To ask several people the same thing privately, give userIds instead of channelId or userId: each person gets the buttons by DM as one shared question, and with once=true the first tap on any copy settles it (a shift to cover, a route to claim): every other copy is closed and its buttons are removed. By default the others are only told it has been filled, not who took it (closedText changes the wording; showNames=true shows the name). slots lets more than one person take it: with slots=3 the first three taps each get a place and it closes after the third, so several open seats need only one message per person. dryRun=true with userIds lists who would get it and sends nothing; use it before a large send. Pass owner (your agent name) when several agents share a server; it comes back in the event.")
+    @Tool(name = "send_buttons", description = "Post a message with buttons, so people answer with one tap and you get an exact answer instead of free text to interpret. Good for: a yes/no, picking an option, 'I can cover', acknowledging an announcement. Give channelId (or userId for a DM), the message, and buttons as comma-separated labels (up to 5). who limits who may answer: anyone (default), approvers (Full Access, admins and listed approvers), or comma-separated user IDs. once=true (the default) takes the first answer, shows who chose what on the message and removes the buttons; once=false lets everyone answer, each person's latest answer is kept, and the buttons stay. Each answer reaches the server's agent as a button_clicked event (label, who, roles), and get_responses lists all answers and who has not answered. @Name, @Role and #channel in the message become real tags. To ask several people the same thing privately, give userIds instead of channelId or userId: each person gets the buttons by DM as one shared question, and with once=true the first tap on any copy settles it (a shift to cover, a route to claim): every other copy is closed and its buttons are removed. By default the others are only told it has been filled, not who took it (closedText changes the wording; showNames=true shows the name). slots lets more than one person take it: with slots=3 the first three taps each get a place and it closes after the third, so several open seats need only one message per person. dryRun=true with userIds lists who would get it and sends nothing; use it before a large send. Pass owner (your agent name) when several agents share a server; it comes back in the event. A DM with buttons passes the same checks as send_private_message: someone the roster marks as terminated, resigned or do_not_dm is not sent it; maxContacts skips anyone who has already had that many unprompted DMs today; and during the server's DM quiet hours it is not sent (a message with buttons cannot wait in the queue), so send it after they end or pass urgent=true. With userIds, the people skipped are listed with the reason, in the result and in a dry run.")
     public String sendButtons(@ToolParam(description = "The message text") String message,
                               @ToolParam(description = "Button labels, comma-separated, up to 5, e.g. Approve, Deny") String buttons,
                               @ToolParam(description = "Channel ID", required = false) String channelId,
@@ -253,7 +253,22 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
                               @ToolParam(description = "With once=true: how many people can take it before it closes (default 1), e.g. 3 open seats", required = false) String slots,
                               @ToolParam(description = "true = when it closes, show who took it; false = only say it has been filled. Default: false for userIds (private DMs), true for a channel post", required = false) String showNames,
                               @ToolParam(description = "What the others see when it closes without names (default: This has been filled.)", required = false) String closedText,
-                              @ToolParam(description = "With userIds: true = list who would get it and show the message, and send nothing", required = false) String dryRun) {
+                              @ToolParam(description = "With userIds: true = list who would get it and show the message, and send nothing", required = false) String dryRun,
+                              @ToolParam(description = "For DMs: skip anyone who has already had this many unprompted DMs today, e.g. 2", required = false) String maxContacts,
+                              @ToolParam(description = "For DMs: true = time-sensitive, send during DM quiet hours and do not count it as a contact", required = false) String urgent,
+                              @ToolParam(description = "For DMs: false = do not count this toward people's unprompted contacts today", required = false) String countsAsContact) {
+        return sendButtons(message, buttons, channelId, userId, who, once, userIds, owner, slots, showNames, closedText, dryRun,
+                DmGate.options(null, urgent, countsAsContact, null, maxContacts));
+    }
+
+    public String sendButtons(String message, String buttons, String channelId, String userId, String who, String once, String userIds,
+                              String owner, String slots, String showNames, String closedText, String dryRun) {
+        return sendButtons(message, buttons, channelId, userId, who, once, userIds, owner, slots, showNames, closedText, dryRun,
+                DmGate.options(null, null, null, null, null));
+    }
+
+    private String sendButtons(String message, String buttons, String channelId, String userId, String who, String once, String userIds,
+                               String owner, String slots, String showNames, String closedText, String dryRun, DmGate.Options options) {
         if (message == null || message.isBlank()) {
             throw new IllegalArgumentException("message cannot be empty");
         }
@@ -272,10 +287,11 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
             if ((channelId != null && !channelId.isBlank()) || (userId != null && !userId.isBlank())) {
                 throw new IllegalArgumentException("Give userIds alone, without channelId or userId");
             }
-            return sendSharedButtons(message, labels, userIds, firstWins, owner, places, names, closedText, "true".equalsIgnoreCase(dryRun));
+            return sendSharedButtons(message, labels, userIds, firstWins, owner, places, names, closedText, "true".equalsIgnoreCase(dryRun), options);
         }
         MessageChannel channel = channelOrDm(channelId, userId);
         boolean dm = channelId == null || channelId.isBlank();
+        OutreachRules.Verdict verdict = dm ? checkDm(userId.trim(), options) : null;
         if ("true".equalsIgnoreCase(dryRun)) {
             return "Dry run, nothing sent. This would go to " + (dm ? "a DM with user " + userId.trim() : "#" + channel.getName())
                     + " with buttons [" + String.join("] [", labels) + "]:\n" + message;
@@ -303,9 +319,42 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         p.channelId = channel.getId();
         p.messageId = sent.getId();
         remember(p);
+        String note = dm ? dmSent(userId.trim(), verdict, options, owner) : "";
         return "Posted with buttons [" + String.join("] [", labels) + "]" + (places > 1 ? ", " + places + " places" : "")
                 + ". Message ID " + sent.getId()
-                + ". Answers arrive as button_clicked events; get_responses with this message ID lists them. Link: " + sent.getJumpUrl();
+                + ". Answers arrive as button_clicked events; get_responses with this message ID lists them. Link: " + sent.getJumpUrl() + note;
+    }
+
+    /**
+     * The checks a DM with buttons or a form passes before it is sent (see {@link DmGate}). Such a
+     * message cannot wait in the scheduler, so during DM quiet hours it is refused with the reason
+     * instead of held. Returns the verdict for {@link #dmSent}, or null when no checks are set up.
+     */
+    private OutreachRules.Verdict checkDm(String userId, DmGate.Options options) {
+        DmGate gate = users == null ? null : users.gate();
+        if (gate == null) {
+            return null;
+        }
+        OutreachRules.Verdict v = gate.check(userId, options);
+        String problem = dmProblem(gate, userId, v, options);
+        if (problem != null) {
+            throw new IllegalArgumentException("Not sent: " + problem + ".");
+        }
+        return v;
+    }
+
+    /** Why this person is not sent a DM right now, or null when it can go. */
+    private static String dmProblem(DmGate gate, String userId, OutreachRules.Verdict v, DmGate.Options options) {
+        return switch (v.action()) {
+            case BLOCKED -> "the roster says " + v.blockedBy() + " (DMs to them are blocked)";
+            case SKIP_CAP -> "already had " + v.contactsToday() + " unprompted DM(s) today (maxContacts " + options.maxContacts() + ")";
+            case HOLD_QUIET -> gate.quietText(userId, options, v) + "; a message with buttons or a form cannot be held, so send it after that or pass urgent=true";
+            default -> null;
+        };
+    }
+
+    private String dmSent(String userId, OutreachRules.Verdict v, DmGate.Options options, String owner) {
+        return v == null ? "" : users.gate().sent(userId, v, options, owner);
     }
 
     private static void claimOptions(Prompt p, int places, boolean showNames, String closedText) {
@@ -334,7 +383,8 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
      * show who took it and loses its buttons, so nobody else can claim what is already gone.
      */
     private String sendSharedButtons(String message, List<String> labels, String userIds, boolean firstWins, String owner,
-                                     int places, boolean showNames, String closedText, boolean dryRun) {
+                                     int places, boolean showNames, String closedText, boolean dryRun, DmGate.Options options) {
+        DmGate gate = users == null ? null : users.gate();
         List<String> ids = new ArrayList<>();
         for (String id : userIds.split(",")) {
             String trimmed = id.trim();
@@ -351,10 +401,14 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
             for (String id : ids) {
                 try {
                     User user = jda.retrieveUserById(id).complete();
+                    String name = user.getGlobalName() != null ? user.getGlobalName() : user.getName();
+                    String problem = gate == null || user.isBot() ? null : dmProblem(gate, id, gate.check(id, options), options);
                     if (user.isBot()) {
                         problems.add(id + " (a bot)");
+                    } else if (problem != null) {
+                        problems.add(name + " (" + problem + ")");
                     } else {
-                        would.add((user.getGlobalName() != null ? user.getGlobalName() : user.getName()) + " (" + id + ")");
+                        would.add(name + " (" + id + ")");
                     }
                 } catch (Exception ex) {
                     problems.add(id + " (" + ex.getMessage() + ")");
@@ -398,8 +452,15 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
                     failed.add(id + " (a bot)");
                     continue;
                 }
+                OutreachRules.Verdict verdict = gate == null ? null : gate.check(id, options);
+                String problem = verdict == null ? null : dmProblem(gate, id, verdict, options);
+                if (problem != null) {
+                    failed.add((user.getGlobalName() != null ? user.getGlobalName() : user.getName()) + " (" + problem + ")");
+                    continue;
+                }
                 var channel = user.openPrivateChannel().complete();
                 Message sent = channel.sendMessage(message).setComponents(ActionRow.of(row)).complete();
+                dmSent(id, verdict, options, owner);
                 copies.add(id + ":" + channel.getId() + ":" + sent.getId());
                 reached.add(user.getGlobalName() != null ? user.getGlobalName() : user.getName());
                 synchronized (prompts) {
@@ -421,7 +482,7 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
                 prompts.remove(p.id);
                 save();
             }
-            throw new IllegalArgumentException("Could not DM anyone: " + String.join("; ", failed));
+            throw new IllegalArgumentException("Nobody was sent this: " + String.join("; ", failed));
         }
         return "Sent by DM to " + copies.size() + " of " + ids.size() + " (" + String.join(", ", reached) + ") with buttons ["
                 + String.join("] [", labels) + "], as one shared question"
@@ -568,6 +629,8 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         List<String[]> parsed = parseFields(fields);
         MessageChannel channel = channelOrDm(channelId, userId);
         boolean dm = channelId == null || channelId.isBlank();
+        DmGate.Options options = DmGate.options(null, null, null, null, null);
+        OutreachRules.Verdict verdict = dm ? checkDm(userId.trim(), options) : null;
         Prompt p = new Prompt();
         p.id = newId();
         p.kind = "form";
@@ -589,8 +652,9 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         p.channelId = channel.getId();
         p.messageId = sent.getId();
         remember(p);
+        String note = dm ? dmSent(userId.trim(), verdict, options, owner) : "";
         return "Form posted with " + parsed.size() + " field(s). Message ID " + sent.getId()
-                + ". Submissions arrive as form_submitted events; get_responses lists them. Link: " + sent.getJumpUrl();
+                + ". Submissions arrive as form_submitted events; get_responses lists them. Link: " + sent.getJumpUrl() + note;
     }
 
     /** Each field as {label, hint, required ("true"/"false"), long ("true"/"false")}. */
@@ -619,7 +683,7 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         return out;
     }
 
-    @Tool(name = "get_responses", description = "List the answers to a message sent with send_buttons, send_form or request_approval: who answered, what, and when. Give the messageId. To see who has NOT answered, also give the people expected: guildId with role (role ID or exact name), or expectedUserIds. This is the record for acknowledgements: post a policy or schedule with an 'I acknowledge' button (once=false) and check here who has and has not tapped it.", resultConverter = RawTextResult.class)
+    @Tool(name = "get_responses", description = "List the answers to a message sent with send_buttons, send_form or request_approval: who answered, what, and when. Give the messageId. To see who has NOT answered, also give the people expected: guildId with role (role ID or exact name), or expectedUserIds. This is the record for acknowledgements: post a policy or schedule with an 'I acknowledge' button (once=false) and check here who has and has not tapped it. A form sent by DM passes the same checks as send_private_message (roster block, DM quiet hours). For a form people can open themselves at any time, without a message from you, use define_command.", resultConverter = RawTextResult.class)
     public String getResponses(@ToolParam(description = "ID of the message with the buttons or form") String messageId,
                                @ToolParam(description = "Server of the expected role", required = false) String guildId,
                                @ToolParam(description = "Role (ID or exact name) whose members are expected to answer", required = false) String role,
@@ -954,11 +1018,14 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
                 result = "Sent to " + p.data.get("target") + ".";
             } else {
                 String ids = p.data.get("toUserIds");
+                // A person approved this now, so it is not held for DM quiet hours; the roster block still applies.
+                DmGate.Options approved = new DmGate.Options(null, false, true, null, null, true);
+                String owner = p.data.get("owner");
                 if (ids.contains(",")) {
-                    result = users.sendBulkPrivateMessage(ids, null, null, text, files, null, null);
+                    result = users.sendBulkPrivateMessage(ids, null, null, text, files, null, null, approved, owner);
                 } else {
-                    users.sendPrivateMessage(ids.trim(), text, files, null, null);
-                    result = "Sent to " + p.data.get("target") + ".";
+                    String outcome = users.sendPrivateMessage(ids.trim(), text, files, null, null, approved, owner);
+                    result = outcome != null && !outcome.startsWith("Message sent") ? outcome : "Sent to " + p.data.get("target") + ".";
                 }
             }
         } catch (Exception ex) {

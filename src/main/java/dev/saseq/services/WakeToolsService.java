@@ -80,6 +80,11 @@ public class WakeToolsService {
         out.append("- quiet hours: ").append(o.quietHours.isBlank() ? "off" : o.quietHours + (quietNow ? " (on right now)" : "")).append("\n");
         out.append("- digest times: ").append(o.digestTimes).append(digest == 0 && o.quietHours.isBlank() ? " (not in use: no digest channel and no quiet hours)" : "").append("\n");
         out.append("- context per wake: up to ").append(o.contextMessages).append(" earlier message(s), ").append(o.contextChars).append(" characters\n");
+        boolean dmQuietNow = inbox.settings().inDmQuietHours(guildId, now);
+        out.append("- DM quiet hours (unprompted DMs from the bot wait until they end): ")
+           .append(o.dmQuietHours.isBlank() ? "off" : o.dmQuietHours + (dmQuietNow ? " (on right now)" : "")).append("\n");
+        out.append("- DM typing hold: ").append(o.typingHoldSeconds == 0 ? "off" : "a DM wake waits while the person is still typing, up to " + o.typingHoldSeconds + "s").append("\n");
+        out.append("- closing thanks in a DM: ").append(o.holdDmThanks ? "held for the next wake" : "wakes like any DM").append("\n");
         out.append("- watched channels: ").append(fast).append(" fast, ").append(batched).append(" batched, ").append(slow).append(" slow, ").append(digest).append(" digest\n");
         int held = inbox.digestHeld(guildId);
         Long due = inbox.digestDueAt(guildId);
@@ -109,19 +114,34 @@ public class WakeToolsService {
         return out.toString();
     }
 
-    @Tool(name = "set_wake_options", description = "Change how the bot wakes one server's agent. Every option is optional; give only what should change. quietHours (for example 22:00-05:00, or off): during these hours ordinary watched-channel messages do not wake the agent; they are held and delivered as one channel_digest wake when quiet hours end. DMs, @mentions, replies to the bot and safety keywords still wake at once. digestTimes (for example 08:00,12:00,16:00,20:00): when the digest goes out for channels set to digest mode with set_channel_watch. timezone (for example Pacific/Honolulu or America/Chicago): the clock quiet hours and digest times are read in. contextMessages (0 to 50, default 20) and contextChars (default 3000): how much earlier conversation rides along in each wake as recentMessages; the bot includes everything since its own last post there, at least 6 messages, within these limits. Set contextMessages=6 for the short context used before, or 0 for none. Returns the server's options after the change.", resultConverter = RawTextResult.class)
+    @Tool(name = "set_wake_options", description = "Change how the bot wakes one server's agent. Every option is optional; give only what should change. quietHours (for example 22:00-05:00, or off): during these hours ordinary watched-channel messages do not wake the agent; they are held and delivered as one channel_digest wake when quiet hours end. DMs, @mentions, replies to the bot and safety keywords still wake at once. digestTimes (for example 08:00,12:00,16:00,20:00): when the digest goes out for channels set to digest mode with set_channel_watch. timezone (for example Pacific/Honolulu or America/Chicago): the clock quiet hours and digest times are read in. contextMessages (0 to 50, default 20) and contextChars (default 3000): how much earlier conversation rides along in each wake as recentMessages; the bot includes everything since its own last post there, at least 6 messages, within these limits. Set contextMessages=6 for the short context used before, or 0 for none. Three options are about DMs. dmQuietHours (for example 21:00-07:00, or off; off by default): during these hours a DM the bot sends unprompted is held and goes out when they end; replies to someone who just wrote are never held, and urgent=true on the send tools sends at once. typingHoldSeconds (default 120, 45 to 300, or 0 for off): a DM wake waits while the person is still typing so a message sent in parts arrives as one wake; safety keywords are never held. holdDmThanks (true by default): a closing thanks or ok in a DM, when the bot has not asked that person anything or reached out to them in the last 12 hours and no await_reply is open, rides along on the next wake instead of starting one. Returns the server's options after the change.", resultConverter = RawTextResult.class)
     public String setWakeOptions(@ToolParam(description = "Server to change") String guildId,
                                  @ToolParam(description = "Quiet hours as HH:mm-HH:mm in the server's timezone, or off", required = false) String quietHours,
                                  @ToolParam(description = "Digest times, comma-separated HH:mm", required = false) String digestTimes,
                                  @ToolParam(description = "Timezone name, e.g. Pacific/Honolulu", required = false) String timezone,
                                  @ToolParam(description = "Earlier messages per wake, 0-50", required = false) String contextMessages,
-                                 @ToolParam(description = "Character limit for that context, 200-20000", required = false) String contextChars) {
+                                 @ToolParam(description = "Character limit for that context, 200-20000", required = false) String contextChars,
+                                 @ToolParam(description = "Hours unprompted DMs are held, HH:mm-HH:mm in the server's timezone, or off", required = false) String dmQuietHours,
+                                 @ToolParam(description = "Longest a DM wake waits for someone still typing, 45-300 seconds, or 0 for off", required = false) String typingHoldSeconds,
+                                 @ToolParam(description = "true or false: hold a closing thanks in a DM for the next wake", required = false) String holdDmThanks) {
         String id = guild(guildId);
-        if (isBlank(quietHours) && isBlank(digestTimes) && isBlank(timezone) && isBlank(contextMessages) && isBlank(contextChars)) {
+        if (isBlank(quietHours) && isBlank(digestTimes) && isBlank(timezone) && isBlank(contextMessages) && isBlank(contextChars)
+                && isBlank(dmQuietHours) && isBlank(typingHoldSeconds) && isBlank(holdDmThanks)) {
             throw new IllegalArgumentException("Give at least one option to change");
+        }
+        Boolean thanks = null;
+        if (!isBlank(holdDmThanks)) {
+            String t = holdDmThanks.trim().toLowerCase();
+            if (!t.equals("true") && !t.equals("false")) {
+                throw new IllegalArgumentException("holdDmThanks must be true or false");
+            }
+            thanks = t.equals("true");
         }
         inbox.settings().update(id, isBlank(timezone) ? null : timezone, isBlank(quietHours) ? null : quietHours,
                 isBlank(digestTimes) ? null : digestTimes, number(contextMessages, "contextMessages"), number(contextChars, "contextChars"));
+        if (!isBlank(dmQuietHours) || !isBlank(typingHoldSeconds) || thanks != null) {
+            inbox.settings().updateDm(id, isBlank(dmQuietHours) ? null : dmQuietHours, number(typingHoldSeconds, "typingHoldSeconds"), thanks);
+        }
         return "Saved.\n" + describe(id);
     }
 

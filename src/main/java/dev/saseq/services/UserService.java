@@ -30,15 +30,22 @@ public class UserService {
 
     private final RosterService roster;
     private final CampaignService campaigns;
+    private final DmGate gate;
 
     public UserService(JDA jda, CompactFormatter compact, DmInboxService dmInbox, AttachmentFetcher attachments,
-                       RosterService roster, CampaignService campaigns) {
+                       RosterService roster, CampaignService campaigns, DmGate gate) {
         this.jda = jda;
         this.compact = compact;
         this.dmInbox = dmInbox;
         this.attachments = attachments;
         this.roster = roster;
         this.campaigns = campaigns;
+        this.gate = gate;
+    }
+
+    /** The checks every outgoing DM passes; other services that DM people use the same ones. */
+    public DmGate gate() {
+        return gate;
     }
 
     private String resolveGuildId(String guildId) {
@@ -174,56 +181,123 @@ public class UserService {
      * @param message The content of the private message.
      * @return A confirmation message with a link to the sent message.
      */
-    @Tool(name = "send_private_message", description = "Send a private message to a specific user, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. To attach a file from your own workspace, send it to the bot first with: curl -sT ./file.png <bot address>/files/file.png, then pass the upload:... value it answers with. If the DM only needs acknowledging, use add_reaction with userId instead of sending a reply.")
+    @Tool(name = "send_private_message", description = "Send a private message to a specific user, optionally with file attachments. Give attachmentUrls as comma-separated http(s) URLs (Discord CDN links, Google Drive share links, any public file); the bot downloads each and attaches it, so images preview inline. Up to 10 files, 8 MB each. A Discord message link (for example one returned by store_file) also works and attaches that message's files; unlike a plain Discord file URL it does not expire. To attach a file from your own workspace, send it to the bot first with: curl -sT ./file.png <bot address>/files/file.png, then pass the upload:... value it answers with. If the DM only needs acknowledging, use add_reaction with userId instead of sending a reply. A message over Discord's 2,000 character limit is sent as several messages, split at line breaks, so one call is enough for a long list. The bot keeps track of contacts for every agent together: a DM counts as a reply when the person wrote in the last hour or their latest message is still unanswered; anything else is an unprompted contact, counted per person per day (the result says how many they have had today). maxContacts skips the send when the person has already had that many today. countsAsContact=false is for a message that should not count (a confirmation they asked for, a lead or shop operations message). urgent=true sends now during the server's DM quiet hours and does not count. Without it, an unprompted DM during DM quiet hours (set_wake_options dmQuietHours, off by default) is held and goes out when they end; replies are never held. A person the roster marks as terminated, resigned or do_not_dm is not messaged unless overrideBlock gives a reason.")
     public String sendPrivateMessage(@ToolParam(description = "Discord user ID") String userId,
                                      @ToolParam(description = "Message content (may be empty when attachments are given)", required = false) String message,
                                      @ToolParam(description = "Comma-separated file sources: URLs, Discord message links, or upload:... references", required = false) String attachmentUrls,
                                      @ToolParam(description = "ID of a message in this DM to reply to, the way a person uses Reply", required = false) String replyToMessageId,
-                                     @ToolParam(description = "true = no push notification for this message", required = false) String silent) {
+                                     @ToolParam(description = "true = no push notification for this message", required = false) String silent,
+                                     @ToolParam(description = "true = time-sensitive: send during DM quiet hours, and do not count it as a contact", required = false) String urgent,
+                                     @ToolParam(description = "false = do not count this toward the person's unprompted contacts today", required = false) String countsAsContact,
+                                     @ToolParam(description = "Do not send if the person has already had this many unprompted DMs today", required = false) String maxContacts,
+                                     @ToolParam(description = "Reason for messaging someone the roster marks as terminated, resigned or do_not_dm", required = false) String overrideBlock,
+                                     @ToolParam(description = "Your agent name, recorded with the contact", required = false) String owner) {
+        return sendPrivateMessage(userId, message, attachmentUrls, replyToMessageId, silent,
+                DmGate.options(null, urgent, countsAsContact, overrideBlock, maxContacts), owner);
+    }
+
+    /** The plain send used inside the bot (approved messages and the like): default options. */
+    public String sendPrivateMessage(String userId, String message, String attachmentUrls, String replyToMessageId, String silent) {
+        return sendPrivateMessage(userId, message, attachmentUrls, replyToMessageId, silent, DmGate.options(null, null, null, null, null), null);
+    }
+
+    public String sendPrivateMessage(String userId, String message, String attachmentUrls, String replyToMessageId, String silent,
+                                     DmGate.Options options, String owner) {
         if (userId == null || userId.isEmpty()) {
             throw new IllegalArgumentException("userId cannot be null");
         }
-        List<FileUpload> files = attachments.fetch(attachmentUrls);
-        if ((message == null || message.isBlank()) && files.isEmpty()) {
+        userId = userId.trim();
+        boolean hasText = message != null && !message.isBlank();
+        boolean hasFiles = attachmentUrls != null && !attachmentUrls.isBlank();
+        if (!hasText && !hasFiles) {
             throw new IllegalArgumentException("message cannot be empty unless attachmentUrls is given");
         }
-
+        List<String> parts = hasText ? MessageSplitter.split(message) : List.of();
+        if (parts.size() > MessageSplitter.MAX_PARTS) {
+            throw new IllegalArgumentException("The message is " + message.length() + " characters, more than " + MessageSplitter.MAX_PARTS
+                    + " Discord messages; shorten it or send it as a file");
+        }
         User user = getUserById(userId);
         if (user == null) {
             throw new IllegalArgumentException("User not found by userId");
         }
+        String who = compact.bestName(user, null);
+
+        // The checks every outgoing DM passes: roster block, contact cap, DM quiet hours.
+        OutreachRules.Verdict verdict = gate.check(userId, options);
+        switch (verdict.action()) {
+            case BLOCKED -> throw new IllegalArgumentException(gate.blockedText(who, verdict));
+            case SKIP_CAP -> {
+                return "Not sent: " + gate.capText(who, verdict, options) + ".";
+            }
+            case HOLD_QUIET -> {
+                return gate.hold(userId, options, verdict, message, attachmentUrls, "true".equalsIgnoreCase(silent), null, owner);
+            }
+            default -> { }
+        }
+
+        List<FileUpload> files = attachments.fetch(attachmentUrls);
+        if (!hasText && files.isEmpty()) {
+            throw new IllegalArgumentException("message cannot be empty unless attachmentUrls is given");
+        }
         var channel = user.openPrivateChannel().complete();
-        net.dv8tion.jda.api.requests.restaction.MessageCreateAction action;
-        if (files.isEmpty()) {
-            action = channel.sendMessage(message);
-        } else if (message == null || message.isBlank()) {
-            action = channel.sendFiles(files);
-        } else {
-            action = channel.sendMessage(message).addFiles(files);
+        Message first = null;
+        for (int i = 0; i < Math.max(1, parts.size()); i++) {
+            String text = parts.isEmpty() ? null : parts.get(i);
+            net.dv8tion.jda.api.requests.restaction.MessageCreateAction action;
+            if (i > 0 || files.isEmpty()) {
+                action = channel.sendMessage(text);
+            } else if (text == null) {
+                action = channel.sendFiles(files);
+            } else {
+                action = channel.sendMessage(text).addFiles(files);
+            }
+            if (i == 0 && replyToMessageId != null && !replyToMessageId.isBlank()) {
+                action = action.setMessageReference(replyToMessageId.trim()).failOnInvalidReply(false);
+            }
+            if ("true".equalsIgnoreCase(silent)) {
+                action = action.setSuppressedNotifications(true);
+            }
+            Message sent = action.complete();
+            if (first == null) {
+                first = sent;
+            }
         }
-        if (replyToMessageId != null && !replyToMessageId.isBlank()) {
-            action = action.setMessageReference(replyToMessageId.trim()).failOnInvalidReply(false);
-        }
-        if ("true".equalsIgnoreCase(silent)) {
-            action = action.setSuppressedNotifications(true);
-        }
-        Message sentMessage = action.complete();
         // Replying to someone means their pending DMs have been handled.
         dmInbox.markReadFromUser(userId);
-        return "Message sent successfully. Message link: " + sentMessage.getJumpUrl();
+        String note = gate.sent(userId, verdict, options, owner);
+        return "Message sent successfully" + (parts.size() > 1 ? " as " + parts.size() + " messages (it was over 2,000 characters)" : "")
+                + ". Message link: " + first.getJumpUrl() + note;
     }
 
     private static final int BULK_MAX_RECIPIENTS = 50;
     private static final long BULK_WAIT_MILLIS = 50_000;
 
-    @Tool(name = "send_bulk_private_message", description = "Send a DM to many people in one call instead of one send_private_message per person. Recipients are userIds (comma-separated), everyone holding a role (role = role ID or exact role name, with guildId), and/or rows; bots are skipped and nobody gets it twice. Up to " + BULK_MAX_RECIPIENTS + " recipients per call. Personalize with placeholders in the message: {name} and {first} are filled in for everyone, any roster field works as {field_name}, and rows supplies values per person, one line each as 'userId | route=CX12; time=9:40 AM', used as {route} and {time}. A person with a placeholder that has no value is skipped and reported, never sent a half-filled message. attachmentUrls works as in send_private_message; the files are downloaded once. Returns who received it, who could not be reached and why, and a campaignId: campaign_status with that ID later shows who replied and who has not. Pass dryRun=true to see the recipient list and the first filled-in message without sending anything; do that first for any role-based send. Each DM is still copied to the DM log and the archive.")
+    @Tool(name = "send_bulk_private_message", description = "Send a DM to many people in one call instead of one send_private_message per person. Recipients are userIds (comma-separated), everyone holding a role (role = role ID or exact role name, with guildId), and/or rows; bots are skipped and nobody gets it twice. Up to " + BULK_MAX_RECIPIENTS + " recipients per call. Personalize with placeholders in the message: {name} and {first} are filled in for everyone, any roster field works as {field_name}, and rows supplies values per person, one line each as 'userId | route=CX12; time=9:40 AM', used as {route} and {time}. A person with a placeholder that has no value is skipped and reported, never sent a half-filled message. attachmentUrls works as in send_private_message; the files are downloaded once. Returns who received it, who could not be reached and why, and a campaignId: campaign_status with that ID later shows who replied and who has not. Pass dryRun=true to see the recipient list and the first filled-in message without sending anything; do that first for any role-based send. Each DM is still copied to the DM log and the archive. The same checks as send_private_message apply to each person: someone the roster marks as terminated, resigned or do_not_dm is skipped; with maxContacts, anyone who has already had that many unprompted DMs today is skipped; during the server's DM quiet hours the people it would reach unprompted are held and sent when quiet hours end (urgent=true sends now). Skipped and held people are listed in the result and in a dry run. countsAsContact=false sends without counting it as a contact. A message over 2,000 characters is split at line breaks.")
     public String sendBulkPrivateMessage(@ToolParam(description = "Comma-separated user IDs", required = false) String userIds,
-                                         @ToolParam(description = "Server used for the role and for nicknames", required = false) String guildId,
+                                         @ToolParam(description = "Server used for the role, nicknames, and the clock for quiet hours and the daily count", required = false) String guildId,
                                          @ToolParam(description = "Role ID or exact role name: everyone in guildId holding it is added", required = false) String role,
                                          @ToolParam(description = "Message content; may use {name} and {first}", required = false) String message,
                                          @ToolParam(description = "Comma-separated URLs of files to attach", required = false) String attachmentUrls,
                                          @ToolParam(description = "true = list the recipients and send nothing", required = false) String dryRun,
-                                         @ToolParam(description = "Per-person values, one line each: userId | key=value; key=value", required = false) String rows) {
+                                         @ToolParam(description = "Per-person values, one line each: userId | key=value; key=value", required = false) String rows,
+                                         @ToolParam(description = "Skip anyone who has already had this many unprompted DMs today, e.g. 2", required = false) String maxContacts,
+                                         @ToolParam(description = "true = time-sensitive: send during DM quiet hours, and do not count it as a contact", required = false) String urgent,
+                                         @ToolParam(description = "false = do not count this toward people's unprompted contacts today", required = false) String countsAsContact,
+                                         @ToolParam(description = "Your agent name, recorded with the contacts", required = false) String owner) {
+        return sendBulkPrivateMessage(userIds, guildId, role, message, attachmentUrls, dryRun, rows,
+                DmGate.options(guildId, urgent, countsAsContact, null, maxContacts), owner);
+    }
+
+    /** The plain bulk send used inside the bot: default options. */
+    public String sendBulkPrivateMessage(String userIds, String guildId, String role, String message, String attachmentUrls,
+                                         String dryRun, String rows) {
+        return sendBulkPrivateMessage(userIds, guildId, role, message, attachmentUrls, dryRun, rows,
+                DmGate.options(guildId, null, null, null, null), null);
+    }
+
+    public String sendBulkPrivateMessage(String userIds, String guildId, String role, String message, String attachmentUrls,
+                                         String dryRun, String rows, DmGate.Options options, String owner) {
         // Per-person values from rows; each row's person is also a recipient.
         java.util.Map<String, java.util.Map<String, String>> rowValues = new java.util.LinkedHashMap<>();
         if (rows != null && !rows.isBlank()) {
@@ -344,23 +418,78 @@ public class UserService {
             }
         }
         int notFound = problems.size();
+        int considered = users.size() + notFound;
+
+        // The checks every outgoing DM passes, per person: roster block, contact cap, DM quiet hours.
+        DmGate.Options opts = options.withGuild(guild == null ? null : guild.getId());
+        java.util.Map<String, OutreachRules.Verdict> verdicts = new java.util.HashMap<>();
+        List<String> skipped = new java.util.ArrayList<>();
+        java.util.LinkedHashSet<String> heldIds = new java.util.LinkedHashSet<>();
+        OutreachRules.Verdict heldVerdict = null;
+        String sample = texts.isEmpty() ? "" : "\nFirst message as it would be sent:\n" + texts.values().iterator().next();
+        for (String id : new java.util.ArrayList<>(users.keySet())) {
+            OutreachRules.Verdict v = gate.check(id, opts);
+            String label = names.get(id) + " (" + id + ")";
+            switch (v.action()) {
+                case BLOCKED -> {
+                    skipped.add("- " + label + ": the roster says " + v.blockedBy() + ", not messaged");
+                    users.remove(id);
+                    texts.remove(id);
+                }
+                case SKIP_CAP -> {
+                    skipped.add("- " + label + ": already had " + v.contactsToday() + " unprompted DM(s) today");
+                    users.remove(id);
+                    texts.remove(id);
+                }
+                case HOLD_QUIET -> {
+                    heldIds.add(id);
+                    if (heldVerdict == null) {
+                        heldVerdict = v;
+                    }
+                    users.remove(id);
+                    texts.remove(id);
+                }
+                default -> verdicts.put(id, v);
+            }
+        }
+        String skippedNote = skipped.isEmpty() ? "" : "\nSkipped:\n" + String.join("\n", skipped);
         if (preview) {
-            String sample = texts.isEmpty() ? "" : "\nFirst message as it would be sent:\n" + texts.values().iterator().next();
-            return "Dry run, nothing sent. " + users.size() + " recipient(s):\n"
+            return "Dry run, nothing sent. " + users.size() + " recipient(s)" + (users.isEmpty() ? "." : ":\n")
                     + users.keySet().stream().map(id -> "- " + names.get(id) + " (" + id + ")").collect(Collectors.joining("\n"))
+                    + (heldIds.isEmpty() ? "" : "\nWould be held until DM quiet hours end (" + gate.quietText(heldIds.iterator().next(), opts, heldVerdict) + "):\n"
+                            + heldIds.stream().map(id -> "- " + names.get(id) + " (" + id + ")").collect(Collectors.joining("\n")))
+                    + skippedNote
                     + (problems.isEmpty() ? "" : "\nProblems:\n" + String.join("\n", problems)) + sample;
         }
+        java.util.Map<String, List<String>> partsOf = new java.util.HashMap<>();
         for (Map.Entry<String, String> e : texts.entrySet()) {
-            if (e.getValue().length() > 2000) {
-                throw new IllegalArgumentException("The message is over Discord's 2000 character limit for " + names.get(e.getKey()) + "; nothing was sent");
+            List<String> parts = MessageSplitter.split(e.getValue());
+            if (parts.size() > MessageSplitter.MAX_PARTS) {
+                throw new IllegalArgumentException("The message for " + names.get(e.getKey()) + " is " + e.getValue().length()
+                        + " characters, more than " + MessageSplitter.MAX_PARTS + " Discord messages; nothing was sent");
             }
+            partsOf.put(e.getKey(), parts);
+        }
+        // People in DM quiet hours get theirs when those end, as one scheduled bulk send.
+        String heldNote = "";
+        if (!heldIds.isEmpty()) {
+            StringBuilder heldRows = new StringBuilder();
+            for (String id : heldIds) {
+                java.util.Map<String, String> values = rowValues.get(id);
+                if (values != null && !values.isEmpty()) {
+                    heldRows.append(id).append(" | ").append(values.entrySet().stream()
+                            .map(x -> x.getKey() + "=" + x.getValue()).collect(Collectors.joining("; "))).append("\n");
+                }
+            }
+            heldNote = "\n" + gate.hold(String.join(",", heldIds), opts, heldVerdict, message, attachmentUrls, false,
+                    heldRows.length() == 0 ? null : heldRows.toString(), owner);
         }
 
         java.util.LinkedHashMap<String, java.util.concurrent.CompletableFuture<Message>> sends = new java.util.LinkedHashMap<>();
         for (Map.Entry<String, User> e : users.entrySet()) {
-            String text = hasText ? texts.get(e.getKey()) : null;
+            List<String> parts = hasText ? partsOf.get(e.getKey()) : List.of();
             sends.put(e.getKey(), e.getValue().openPrivateChannel()
-                    .flatMap(channel -> bulkSend(channel, text, files))
+                    .flatMap(channel -> bulkSend(channel, parts, files))
                     .submit());
         }
         java.util.LinkedHashMap<String, String> sentIds = new java.util.LinkedHashMap<>();
@@ -372,6 +501,7 @@ public class UserService {
                 Message got = e.getValue().get(Math.max(1, deadline - System.currentTimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS);
                 sentIds.put(e.getKey(), got.getId());
                 delivered++;
+                gate.sent(e.getKey(), verdicts.get(e.getKey()), opts, owner);
             } catch (java.util.concurrent.TimeoutException ex) {
                 problems.add("- " + who + ": still sending when this call returned (Discord is rate limiting); it should arrive, check search_dms before resending");
             } catch (Exception ex) {
@@ -385,8 +515,9 @@ public class UserService {
         }
         String campaign = sentIds.isEmpty() ? "" : " Campaign ID " + campaigns.record(guild == null ? null : guild.getId(), message, sentIds)
                 + ": campaign_status shows who replies.";
-        return "Sent to " + delivered + " of " + (users.size() + notFound) + " recipient(s)." + campaign
-                + (problems.isEmpty() ? "" : "\nNot delivered:\n" + String.join("\n", problems));
+        return "Sent to " + delivered + " of " + considered + " recipient(s)." + campaign
+                + (problems.isEmpty() ? "" : "\nNot delivered:\n" + String.join("\n", problems))
+                + skippedNote + heldNote;
     }
 
     private static final java.util.regex.Pattern PLACEHOLDER = java.util.regex.Pattern.compile("\\{[A-Za-z][A-Za-z0-9_ ]{0,39}\\}");
@@ -404,13 +535,22 @@ public class UserService {
         return out.toString();
     }
 
+    /** Sends one person's message: the first part carries the files, further parts follow in order. Completes with the first message. */
     private static net.dv8tion.jda.api.requests.RestAction<Message> bulkSend(
-            net.dv8tion.jda.api.entities.channel.concrete.PrivateChannel channel, String text, List<AttachmentFetcher.Fetched> files) {
+            net.dv8tion.jda.api.entities.channel.concrete.PrivateChannel channel, List<String> parts, List<AttachmentFetcher.Fetched> files) {
+        String text = parts.isEmpty() ? null : parts.get(0);
+        net.dv8tion.jda.api.requests.RestAction<Message> action;
         if (files.isEmpty()) {
-            return channel.sendMessage(text);
+            action = channel.sendMessage(text);
+        } else {
+            List<FileUpload> uploads = files.stream().map(AttachmentFetcher.Fetched::upload).toList();
+            action = text == null ? channel.sendFiles(uploads) : channel.sendMessage(text).addFiles(uploads);
         }
-        List<FileUpload> uploads = files.stream().map(AttachmentFetcher.Fetched::upload).toList();
-        return text == null ? channel.sendFiles(uploads) : channel.sendMessage(text).addFiles(uploads);
+        for (int i = 1; i < parts.size(); i++) {
+            String part = parts.get(i);
+            action = action.flatMap(firstMessage -> channel.sendMessage(part).map(later -> firstMessage));
+        }
+        return action;
     }
 
     private static String personalize(String message, String name) {

@@ -64,6 +64,11 @@ public class SchedulerService implements DisposableBean {
         String zone;
         long createdAt;
         String status; // active, done, cancelled, missed
+        // Only set for a DM that was held for DM quiet hours: what it needs to go out as it was asked.
+        boolean held;
+        boolean noCount; // the sender said it should not count as a contact
+        String rows = ""; // per-person values of a held bulk DM
+        String overrideBlock = ""; // reason given for messaging someone the roster blocks
     }
 
     private final JDA jda;
@@ -100,9 +105,52 @@ public class SchedulerService implements DisposableBean {
         this.file = inboxFilePath == null || inboxFilePath.isBlank() ? null
                 : Path.of(inboxFilePath.trim()).resolveSibling("schedule.txt");
         load();
+        // An unprompted DM sent during a server's DM quiet hours is handed here and goes out when they end.
+        if (users != null && users.gate() != null) {
+            users.gate().setHolder(this::holdDm);
+        }
+        // A short "ok" from someone whose reply is being waited on is an answer, never held.
+        inbox.setOpenWaitCheck(this::awaitingReplyFrom);
         ticker.scheduleWithFixedDelay(this::tick, 30, 20, TimeUnit.SECONDS);
         long active = jobs.values().stream().filter(j -> j.status.equals("active")).count();
         System.out.println("Scheduler: " + active + " active job(s)");
+    }
+
+    /** Queues a DM held for quiet hours as a one-time job. Returns its ID. */
+    private String holdDm(String userIds, String guildId, String text, String attachments, boolean silent, String rows,
+                          long releaseAt, String owner, boolean countsAsContact, String overrideBlock) {
+        Job j = new Job();
+        j.kind = "message";
+        j.channelId = "-";
+        j.userIds = userIds;
+        j.guildId = guildId == null || guildId.isBlank() ? routeOfUser(userIds.split(",")[0].trim()) : guildId;
+        j.text = text == null ? "" : text;
+        j.attachments = attachments == null ? "" : attachments.trim();
+        j.silent = silent;
+        j.owner = owner == null ? "" : owner.trim();
+        j.zone = inbox.settings().zone(j.guildId.equals("-") ? null : j.guildId).getId();
+        j.createdAt = System.currentTimeMillis();
+        j.status = "active";
+        j.repeat = "";
+        j.time = "";
+        j.nextRun = releaseAt;
+        j.held = true;
+        j.noCount = !countsAsContact;
+        j.rows = rows == null ? "" : rows;
+        j.overrideBlock = overrideBlock == null ? "" : overrideBlock;
+        add(j);
+        return j.id;
+    }
+
+    private boolean awaitingReplyFrom(String userId) {
+        synchronized (jobs) {
+            for (Job j : jobs.values()) {
+                if (j.status.equals("active") && j.kind.equals("await") && j.channelId.equals("-") && j.userIds.equals(userId)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     // ---- time parsing ----
@@ -357,7 +405,7 @@ public class SchedulerService implements DisposableBean {
         return "Waiting on a reply (#" + j.id + ") until " + show(j.nextRun, j.zone) + ". You will only hear about it if they stay silent.";
     }
 
-    @Tool(name = "list_scheduled", description = "List what the bot has queued: scheduled and repeating messages, reminders, and replies being waited on, with their next time and ID. Pass guildId to see one server's. Cancel one with cancel_scheduled.", resultConverter = RawTextResult.class)
+    @Tool(name = "list_scheduled", description = "List what the bot has queued: scheduled and repeating messages, reminders, and replies being waited on, with their next time and ID. DMs held for a server's DM quiet hours are listed too, marked as held, and can be cancelled the same way. Pass guildId to see one server's. Cancel one with cancel_scheduled.", resultConverter = RawTextResult.class)
     public String listScheduled(@ToolParam(description = "Only this server", required = false) String guildId) {
         String only = guildId == null || guildId.isBlank() ? null : guildId.trim();
         StringBuilder out = new StringBuilder();
@@ -371,7 +419,7 @@ public class SchedulerService implements DisposableBean {
                 String what = switch (j.kind) {
                     case "reminder" -> "reminder";
                     case "await" -> "waiting on reply from " + j.userIds;
-                    default -> "message to " + target;
+                    default -> "message to " + target + (j.held ? " (held for DM quiet hours)" : "");
                 };
                 String text = j.text.replace("\n", " ");
                 out.append("- #").append(j.id).append(" | ").append(what).append(" | ")
@@ -473,10 +521,17 @@ public class SchedulerService implements DisposableBean {
         String files = j.attachments.isEmpty() ? null : j.attachments;
         if (!j.channelId.equals("-")) {
             messages.sendMessage(j.channelId, j.text, files, null, j.silent ? "true" : null);
-        } else if (j.userIds.contains(",")) {
-            users.sendBulkPrivateMessage(j.userIds, j.guildId.equals("-") ? null : j.guildId, null, j.text, files, null, null);
+            return;
+        }
+        // A message scheduled on purpose, or one released from a quiet-hours hold, is not held again.
+        String guild = j.guildId.equals("-") ? null : j.guildId;
+        DmGate.Options options = new DmGate.Options(guild, false, !j.noCount, j.overrideBlock.isEmpty() ? null : j.overrideBlock, null, true);
+        String owner = j.owner.isEmpty() ? null : j.owner;
+        String text = j.text.isEmpty() ? null : j.text;
+        if (j.userIds.contains(",")) {
+            users.sendBulkPrivateMessage(j.userIds, guild, null, text, files, null, j.rows.isEmpty() ? null : j.rows, options, owner);
         } else {
-            users.sendPrivateMessage(j.userIds, j.text, files, null, j.silent ? "true" : null);
+            users.sendPrivateMessage(j.userIds, text, files, null, j.silent ? "true" : null, options.withGuild(null), owner);
         }
     }
 
@@ -542,7 +597,7 @@ public class SchedulerService implements DisposableBean {
             for (Job j : jobs.values()) {
                 lines.add(String.join("\t", j.id, j.kind, j.guildId, j.channelId, j.userIds, b64(j.text), b64(j.attachments),
                         j.silent ? "1" : "0", String.valueOf(j.nextRun), j.repeat, j.time, j.zone, String.valueOf(j.createdAt), j.status,
-                        b64(j.owner)));
+                        b64(j.owner), j.held ? "1" : "0", j.noCount ? "1" : "0", b64(j.rows), b64(j.overrideBlock)));
             }
             Path parent = file.toAbsolutePath().getParent();
             if (parent != null) {
@@ -586,6 +641,12 @@ public class SchedulerService implements DisposableBean {
                 j.createdAt = Long.parseLong(f[12]);
                 j.status = f[13];
                 j.owner = f.length > 14 ? unb64(f[14]) : "";
+                if (f.length > 18) {
+                    j.held = "1".equals(f[15]);
+                    j.noCount = "1".equals(f[16]);
+                    j.rows = unb64(f[17]);
+                    j.overrideBlock = unb64(f[18]);
+                }
                 jobs.put(j.id, j);
             }
         } catch (Exception ex) {
