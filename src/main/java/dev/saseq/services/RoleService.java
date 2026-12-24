@@ -69,8 +69,8 @@ public class RoleService {
                                         "  • Permissions: %s",
                                 role.getName(),
                                 role.getId(),
-                                role.getColor() != null ? "#" + Integer.toHexString(role.getColor().getRGB()).substring(2).toUpperCase() : "None",
-                                role.getColorRaw(),
+                                role.getColors().getPrimary() != null ? "#" + Integer.toHexString(role.getColors().getPrimary().getRGB()).substring(2).toUpperCase() : "None",
+                                role.getColors().getPrimaryRaw(),
                                 role.getPosition(),
                                 role.isHoisted(),
                                 role.isMentionable(),
@@ -136,7 +136,7 @@ public class RoleService {
                             "• Permissions: %s",
                     newRole.getName(),
                     newRole.getId(),
-                    newRole.getColorRaw(),
+                    newRole.getColors().getPrimaryRaw(),
                     newRole.isHoisted(),
                     newRole.isMentionable(),
                     newRole.getPermissionsRaw()
@@ -225,7 +225,7 @@ public class RoleService {
                             "• Permissions: %s",
                     role.getName(),
                     role.getId(),
-                    role.getColorRaw(),
+                    role.getColors().getPrimaryRaw(),
                     role.isHoisted(),
                     role.isMentionable(),
                     role.getPermissionsRaw()

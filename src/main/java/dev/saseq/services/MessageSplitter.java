@@ -21,6 +21,17 @@ public final class MessageSplitter {
         return split(text, DISCORD_LIMIT);
     }
 
+    /**
+     * For text that has to stay one message (an edit, a message with buttons): refuses it when it
+     * is over the limit, with the size and what to do, instead of echoing the whole text back.
+     */
+    public static void requireFits(String text, String what) {
+        if (text != null && text.length() > DISCORD_LIMIT) {
+            throw new IllegalArgumentException(what + " can hold " + DISCORD_LIMIT + " characters and this is " + text.length()
+                    + ". Shorten it, or keep the first part here and send the rest as a new message.");
+        }
+    }
+
     public static List<String> split(String text, int limit) {
         List<String> parts = new ArrayList<>();
         if (text == null || text.isEmpty()) {

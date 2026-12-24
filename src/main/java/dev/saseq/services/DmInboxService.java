@@ -8,7 +8,6 @@ import net.dv8tion.jda.api.entities.MessageHistory;
 import net.dv8tion.jda.api.entities.Role;
 import net.dv8tion.jda.api.entities.User;
 import net.dv8tion.jda.api.entities.channel.ChannelType;
-import net.dv8tion.jda.api.entities.channel.concrete.PrivateChannel;
 import net.dv8tion.jda.api.entities.channel.middleman.MessageChannel;
 import net.dv8tion.jda.api.requests.RestAction;
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
@@ -35,7 +34,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -949,6 +947,16 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
 
     public ContactLedger contacts() {
         return contacts;
+    }
+
+    /** The user whose DM channel this is, when a DM from them has been seen since the bot started; otherwise null. */
+    public String userOfDmChannel(String channelId) {
+        for (Map.Entry<String, String> e : dmChannelIds.entrySet()) {
+            if (e.getValue().equals(channelId)) {
+                return e.getKey();
+            }
+        }
+        return null;
     }
 
     public void setOpenWaitCheck(java.util.function.Predicate<String> check) {

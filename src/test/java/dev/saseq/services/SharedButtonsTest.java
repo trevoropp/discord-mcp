@@ -70,7 +70,7 @@ class SharedButtonsTest {
         inbox = mock(DmInboxService.class);
         Path dir = Files.createTempDirectory("shared-buttons");
         service = new InteractionService(jda, new CompactFormatter("Pacific/Honolulu"), inbox, mock(ServerDirectoryService.class),
-                mock(MessageService.class), mock(UserService.class), dir.resolve("dm-inbox.txt").toString());
+                mock(MessageService.class), mock(UserService.class), new ChannelFinder(jda, inbox), dir.resolve("dm-inbox.txt").toString());
         person("1", "Ana");
         person("2", "Ben");
         person("3", "Cy");

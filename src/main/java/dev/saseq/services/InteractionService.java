@@ -82,6 +82,7 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
     private final ServerDirectoryService directory;
     private final MessageService messages;
     private final UserService users;
+    private final ChannelFinder channelFinder;
     private final Path file;
     private final Map<String, Prompt> prompts = new LinkedHashMap<>();
     private final SecureRandom random = new SecureRandom();
@@ -97,6 +98,7 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
                               ServerDirectoryService directory,
                               MessageService messages,
                               UserService users,
+                              ChannelFinder channelFinder,
                               @Value("${INBOX_FILE:}") String inboxFilePath) {
         this.jda = jda;
         this.compact = compact;
@@ -104,6 +106,7 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         this.directory = directory;
         this.messages = messages;
         this.users = users;
+        this.channelFinder = channelFinder;
         this.file = inboxFilePath == null || inboxFilePath.isBlank() ? null
                 : Path.of(inboxFilePath.trim()).resolveSibling("interactions.txt");
         load();
@@ -125,11 +128,8 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
 
     private MessageChannel channelOrDm(String channelId, String userId) {
         if (channelId != null && !channelId.isBlank()) {
-            MessageChannel channel = jda.getChannelById(MessageChannel.class, channelId.trim());
-            if (channel == null) {
-                throw new IllegalArgumentException("Channel not found by channelId");
-            }
-            return channel;
+            // A server channel only: a DM is reached with userId, so the checks on outgoing DMs always apply.
+            return channelFinder.require(channelId);
         }
         if (userId != null && !userId.isBlank()) {
             return jda.retrieveUserById(userId.trim()).complete().openPrivateChannel().complete();
@@ -277,6 +277,7 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         if (message == null || message.isBlank()) {
             throw new IllegalArgumentException("message cannot be empty");
         }
+        MessageSplitter.requireFits(message, "A message with buttons");
         List<String> labels = labelsOf(buttons, 5);
         boolean firstWins = once == null || once.isBlank() || "true".equalsIgnoreCase(once.trim());
         int places = ClaimRules.slots(slots);
@@ -631,6 +632,7 @@ public class InteractionService extends ListenerAdapter implements DisposableBea
         if (message == null || message.isBlank() || title == null || title.isBlank()) {
             throw new IllegalArgumentException("message and title are required");
         }
+        MessageSplitter.requireFits(message, "A message with a form button");
         List<String[]> parsed = parseFields(fields);
         MessageChannel channel = channelOrDm(channelId, userId);
         boolean dm = channelId == null || channelId.isBlank();
