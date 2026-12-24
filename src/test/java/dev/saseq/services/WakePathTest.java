@@ -299,6 +299,22 @@ class WakePathTest {
     }
 
     @Test
+    void aDmChannelIsRememberedAcrossARestart() throws Exception {
+        start();
+        service.settings().update(GUILD, null, null, null, 0, null); // no context fetch: there is no Discord here
+        User dana = person("506", "Dana");
+        Member member = mock(Member.class);
+        when(guild.getMember(dana)).thenReturn(member);
+        receive(dm(dana, "hello"));
+        awaitBody(1);
+        assertEquals("506", service.userOfDmChannel("dm-506"));
+        assertNull(service.userOfDmChannel("dm-999"));
+        service.destroy();
+        start();
+        assertEquals("506", service.userOfDmChannel("dm-506"));
+    }
+
+    @Test
     void aDigestChannelSendsOneWakeAtDigestTime() throws Exception {
         start();
         User dan = person("504", "Dan");
