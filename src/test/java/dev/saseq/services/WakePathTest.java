@@ -151,7 +151,8 @@ class WakePathTest {
         when(m.getChannel()).thenReturn(channel);
         when(m.getContentRaw()).thenReturn(text);
         when(m.getTimeCreated()).thenReturn(OffsetDateTime.now());
-        when(m.getMentions()).thenReturn(mock(Mentions.class));
+        Mentions mentions = mock(Mentions.class);
+        when(m.getMentions()).thenReturn(mentions);
         return m;
     }
 
@@ -240,7 +241,8 @@ class WakePathTest {
         start();
         service.settings().update(GUILD, null, null, null, 0, null); // no context fetch: there is no Discord here
         User cara = person("503", "Cara");
-        when(guild.getMember(cara)).thenReturn(mock(Member.class));
+        Member member = mock(Member.class);
+        when(guild.getMember(cara)).thenReturn(member);
         receive(dm(cara, "Can I swap my Tuesday?"));
         Map<String, Object> ask = awaitBody(1);
         assertEquals("dm_received", ask.get("type"));
