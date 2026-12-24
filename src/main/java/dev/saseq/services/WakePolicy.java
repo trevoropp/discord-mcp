@@ -28,6 +28,15 @@ public final class WakePolicy {
         return watched || immediateChannelWake(mention, replyToBot, urgent);
     }
 
+    /**
+     * True when a watched-channel message waits for the server's digest instead of waking the
+     * agent: during the server's quiet hours, or in a digest channel unless it looks addressed to
+     * the bot. A mention, a reply to the bot or an urgent keyword ({@code direct}) is never held.
+     */
+    public static boolean holdForDigest(boolean digestChannel, boolean quietHours, boolean direct, boolean looksAddressed) {
+        return !direct && (quietHours || (digestChannel && !looksAddressed));
+    }
+
     /** Member join and leave are kept, but they do not wake an agent by themselves. */
     public static boolean holdMemberEvent(String type) {
         return "member_joined".equals(type) || "member_left".equals(type);

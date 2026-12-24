@@ -133,6 +133,8 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
     public static final String MODE_BATCHED = "batched";
     /** Like batched but with a long hold, and an early wake when a message looks addressed to the bot. */
     public static final String MODE_SLOW = "slow";
+    /** No wakes of its own: the channel's messages go out in the server's digest at set times. */
+    public static final String MODE_DIGEST = "digest";
 
     private final String webhookSecretHeader;
     /** guild ID -> that server's webhook. Servers without a configured URL are not pushed anywhere. */
@@ -189,6 +191,30 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
     private static final long ALERT_INTERVAL_MILLIS = 60L * 60 * 1000;
     private static final String DEFAULT_URGENT_KEYWORDS = "accident,collision,wreck,hit and run,injured,injury,bleeding,hospital,ambulance,911,police,emergency,robbed,robbery,assault,assaulted,threatened,gun,weapon";
     private final Map<String, Batch> pending = new HashMap<>();
+    /** Pushes that could not be delivered, retried for up to an hour. */
+    private final WakeOutbox outbox;
+    /** Per-server options: timezone, quiet hours, digest times, how much context a wake carries. */
+    private final WakeSettings settings;
+    private final WakeOutcomes outcomes = new WakeOutcomes();
+    private final WakeDigest digest;
+    /** guild ID -> number of the last wake sent to that server's agent; survives restarts. */
+    private final Map<String, Long> wakeSeq = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Path seqFile;
+    private final Path heartbeatFile;
+    /** When the previous run of the bot was last known alive (epoch millis), or 0 on a first run. */
+    private final long previousAliveAt;
+    /** user ID -> their DM channel ID, so a reply or reaction by the bot there can be matched to a DM wake. */
+    private final Map<String, String> dmChannelIds = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Messages that arrived while the bot was restarting and are being delivered after the fact. */
+    private final Set<String> lateIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** (guildId, how many) -> latest journal notes; set by the reading tools. */
+    private volatile java.util.function.BiFunction<String, Integer, List<String>> journalProvider;
+    /** userId -> roster fields; set by the roster. */
+    private volatile java.util.function.Function<String, Map<String, String>> rosterProvider;
+    private static final int MIN_CONTEXT_MESSAGES = 6;
+    private static final int CONTEXT_TEXT_LIMIT = 500;
+    private static final int JOURNAL_IN_PUSH = 3;
+    private static final long REPLAY_MAX_AGE_MILLIS = 2L * 60 * 60 * 1000;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "webhook-coalesce");
         t.setDaemon(true);
@@ -233,6 +259,17 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         this.statsFile = this.inboxFile == null ? null : this.inboxFile.resolveSibling("push-stats.txt");
         loadStats();
         scheduler.scheduleAtFixedRate(this::saveStats, 5, 5, TimeUnit.MINUTES);
+        this.outbox = new WakeOutbox(this.inboxFile == null ? null : this.inboxFile.resolveSibling("wake-queue.txt"));
+        this.settings = new WakeSettings(this.inboxFile == null ? null : this.inboxFile.resolveSibling("wake-options.txt"), compact.zone());
+        this.digest = new WakeDigest(this.inboxFile == null ? null : this.inboxFile.resolveSibling("wake-digest.txt"));
+        this.seqFile = this.inboxFile == null ? null : this.inboxFile.resolveSibling("wake-seq.txt");
+        loadSeq();
+        this.heartbeatFile = this.inboxFile == null ? null : this.inboxFile.resolveSibling("heartbeat.txt");
+        this.previousAliveAt = readHeartbeat();
+        scheduler.scheduleWithFixedDelay(() -> quietly("heartbeat", this::writeHeartbeat), 5, 20, TimeUnit.SECONDS);
+        scheduler.scheduleWithFixedDelay(() -> quietly("wake queue", this::drainOutbox), 20, 15, TimeUnit.SECONDS);
+        scheduler.scheduleWithFixedDelay(() -> quietly("wake outcomes", this::settleOutcomes), 60, 60, TimeUnit.SECONDS);
+        scheduler.scheduleWithFixedDelay(() -> quietly("digest", this::releaseDueDigests), 30, 30, TimeUnit.SECONDS);
         this.alertUserId = alertUserId == null ? "" : alertUserId.trim();
         this.urgentPattern = compileKeywords(urgentKeywords);
         // The watch list lives next to the inbox on the volume unless WATCH_FILE says otherwise.
@@ -300,7 +337,9 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                     + watched.values().stream().filter(MODE_BATCHED::equals).count() + " batched: quiet "
                     + (batchQuietMillis / 1000) + "s, max " + (batchMaxMillis / 1000) + "s; "
                     + watched.values().stream().filter(MODE_SLOW::equals).count() + " slow: quiet "
-                    + (slowQuietMillis / 1000) + "s, max " + (slowMaxMillis / 1000) + "s)"
+                    + (slowQuietMillis / 1000) + "s, max " + (slowMaxMillis / 1000) + "s; "
+                    + watched.values().stream().filter(MODE_DIGEST::equals).count() + " digest)"
+                    + "; " + outbox.size() + " wake(s) waiting in the retry queue"
                     + (ackFilter ? "; acknowledgement-only messages ride along" : "; acknowledgement filter off")
                     + (urgentPattern == null ? "; urgent keywords off" : "; urgent keywords on")
                     + "; DM priority " + this.dmPriority.stream().map(id -> routes.get(id).guildName()).collect(Collectors.joining(" > "))
@@ -449,7 +488,8 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                 }
                 String[] f = line.trim().split("\\s+");
                 String saved = f.length > 1 ? f[1] : MODE_FAST;
-                watched.put(f[0], MODE_BATCHED.equals(saved) ? MODE_BATCHED : MODE_SLOW.equals(saved) ? MODE_SLOW : MODE_FAST);
+                watched.put(f[0], MODE_BATCHED.equals(saved) ? MODE_BATCHED : MODE_SLOW.equals(saved) ? MODE_SLOW
+                        : MODE_DIGEST.equals(saved) ? MODE_DIGEST : MODE_FAST);
             }
             return true;
         } catch (Exception ex) {
@@ -522,17 +562,60 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
 
     @Override
     public void onMessageReceived(MessageReceivedEvent event) {
-        Message message = event.getMessage();
+        handleIncoming(event.getMessage(), false);
+    }
+
+    /** The bot reacting somewhere counts as it acting there, for the no-action figures. */
+    @Override
+    public void onMessageReactionAdd(net.dv8tion.jda.api.events.message.react.MessageReactionAddEvent event) {
+        if (event.getUserIdLong() == jda.getSelfUser().getIdLong()) {
+            outcomes.noteBotAction(event.getChannel().getId(), System.currentTimeMillis());
+        }
+    }
+
+    /**
+     * Handles a message that arrived while the bot was restarting, found afterwards in the channel
+     * or DM history, exactly as if it had just come in: it joins the inbox, the holds and the
+     * wakes the usual way, marked as delivered late. Messages already handled before the restart,
+     * and ones too old to matter in real time, are left alone.
+     */
+    public void replayMissed(Message message) {
+        try {
+            long created = message.getTimeCreated().toInstant().toEpochMilli();
+            long now = System.currentTimeMillis();
+            if (previousAliveAt <= 0 || created < previousAliveAt - 30_000 || now - created > REPLAY_MAX_AGE_MILLIS) {
+                return;
+            }
+            if (wakeFilter.isHandled(message.getId()) || outbox.carries(message.getId())) {
+                return;
+            }
+            lateIds.add(message.getId());
+            handleIncoming(message, true);
+        } catch (Exception ex) {
+            System.err.println("Could not replay missed message " + message.getId() + ": " + ex.getMessage());
+        }
+    }
+
+    /** When the previous run of the bot was last known alive (epoch millis); 0 when unknown. */
+    public long previousAliveAt() {
+        return previousAliveAt;
+    }
+
+    private void handleIncoming(Message message, boolean late) {
         User author = message.getAuthor();
         if (author.isBot() || author.getIdLong() == jda.getSelfUser().getIdLong()) {
-            if (author.getIdLong() == jda.getSelfUser().getIdLong() && message.isFromGuild()) {
-                lastBotPost.put(message.getChannel().getId(), System.currentTimeMillis());
+            if (author.getIdLong() == jda.getSelfUser().getIdLong() && !late) {
+                if (message.isFromGuild()) {
+                    lastBotPost.put(message.getChannel().getId(), System.currentTimeMillis());
+                }
+                outcomes.noteBotAction(message.getChannel().getId(), System.currentTimeMillis());
             }
             return;
         }
         InboxEntry entry = toEntry(message);
 
         if (message.getChannelType() == ChannelType.PRIVATE) {
+            dmChannelIds.put(author.getId(), message.getChannel().getId());
             synchronized (inbox) {
                 boolean alreadyInInbox = false;
                 for (InboxEntry e : inbox) {
@@ -580,13 +663,26 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             return; // duplicate delivery of a channel message already queued or handled
         }
         wakeFilter.remember(entry.messageId(), entry.content(), entry.attachmentUrls());
-        // Mentions, replies to the bot, and urgent keywords go out at once. In a slow channel so does
-        // anything that looks addressed to the bot. Otherwise the channel's saved mode decides the hold.
+        // Mentions, replies to the bot, and urgent keywords go out at once. In a slow or digest channel
+        // so does anything that looks addressed to the bot. Otherwise the channel's saved mode decides the hold.
         boolean slow = MODE_SLOW.equals(mode);
-        boolean immediate = WakePolicy.immediateChannelWake(mention, replyToBot, urgent)
-                || (slow && DIRECTED.matcher(entry.content()).find());
+        boolean digestMode = MODE_DIGEST.equals(mode);
+        boolean looksAddressed = DIRECTED.matcher(entry.content()).find();
+        boolean direct = WakePolicy.immediateChannelWake(mention, replyToBot, urgent);
         Place place = placeOf(message);
         String guildId = message.getGuild().getId();
+        boolean quiet = settings.inQuietHours(guildId, System.currentTimeMillis());
+        if (!isRouted(guildId)) {
+            return;
+        }
+        if (WakePolicy.holdForDigest(digestMode, quiet, direct, looksAddressed)) {
+            // Digest channel, or the server's quiet hours: no wake now, it goes out with the next digest.
+            digest.add(guildId, digestLine(place, entry, false), settings.nextRelease(guildId, System.currentTimeMillis()));
+            count(guildId, place.channelName(), quiet ? "held_quiet_hours" : "held_digest");
+            return;
+        }
+        boolean immediate = direct || ((slow || digestMode) && looksAddressed);
+        String reason = WakeLabels.channelReason(urgent, mention, replyToBot, looksAddressed, MODE_FAST.equals(mode));
         if (!immediate && ackFilter && isAckOnly(entry) && !botPostedRecently(place.channelId())
                 && !holdOpenFor(entry.userId(), place.channelId())) {
             // "ok", "thanks", an emoji: nothing to act on by itself. It is not dropped: it goes out
@@ -598,7 +694,19 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         }
         boolean perChannel = !immediate && (MODE_BATCHED.equals(mode) || slow);
         queueForWebhook("channel_message", entry, guildId, memberGuildIds(author),
-                place, immediate, perChannel, slow, keyword);
+                place, immediate, perChannel, slow, keyword, reason);
+    }
+
+    private WakeDigest.Line digestLine(Place place, InboxEntry e, boolean edited) {
+        Guild guild = null;
+        try {
+            var channel = jda.getGuildChannelById(place.channelId());
+            guild = channel == null ? null : channel.getGuild();
+        } catch (Exception ex) {
+            guild = null;
+        }
+        return new WakeDigest.Line(place.channelId(), place.channelName(), e.messageId(), e.userId(), nameIn(guild, e),
+                e.receivedAt().toInstant().toEpochMilli(), e.content(), e.attachmentUrls().size(), edited);
     }
 
     private boolean botPostedRecently(String channelId) {
@@ -734,7 +842,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             return;
         }
         queueForWebhook(type, entry, routeGuildId, memberOf, new Place(null, null, null, null),
-                keyword != null, false, keyword);
+                keyword != null, false, false, keyword, keyword != null ? WakeLabels.URGENT_KEYWORD : WakeLabels.DM);
     }
 
     /** The server whose agent handles this user's DMs, or null when they are in no routed server. */
@@ -800,10 +908,24 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             }
             wakeFilter.remember(edited.messageId(), edited.content(), edited.attachmentUrls());
             String channelId = message.getChannel().getId();
-            if (!updatePendingIfHeld("channel_message", edited, channelId)) {
-                queueForWebhook("message_edited", edited, message.getGuild().getId(), memberGuildIds(author),
-                        placeOf(message), false, false, null);
+            String guildId = message.getGuild().getId();
+            boolean mention = mentionsBot(message);
+            boolean replyToBot = repliesToBot(message);
+            Place place = placeOf(message);
+            if (digest.replaceIfHeld(guildId, digestLine(place, edited, true))) {
+                return; // still waiting in the digest: it now carries the corrected text
             }
+            if (updatePendingIfHeld("channel_message", edited, channelId)) {
+                return;
+            }
+            if (isRouted(guildId) && WakePolicy.holdForDigest(MODE_DIGEST.equals(watchModeOf(message)),
+                    settings.inQuietHours(guildId, System.currentTimeMillis()), mention || replyToBot, false)) {
+                // An edit in a digest channel or during quiet hours is no reason to wake either.
+                digest.add(guildId, digestLine(place, edited, true), settings.nextRelease(guildId, System.currentTimeMillis()));
+                return;
+            }
+            queueForWebhook("message_edited", edited, guildId, memberGuildIds(author), place, false, false, false, null,
+                    mention ? WakeLabels.MENTION : replyToBot ? WakeLabels.REPLY_TO_BOT : WakeLabels.EDIT);
         }
     }
 
@@ -1008,6 +1130,8 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         final boolean perChannel;
         /** True when the channel is in slow mode: the long quiet and max hold apply. */
         boolean slow;
+        /** Why this push is going out; the strongest reason among its messages. See {@link WakeLabels}. */
+        String reason;
         final String urgentKeyword;
         final long firstAt = System.currentTimeMillis();
         java.util.concurrent.ScheduledFuture<?> timer;
@@ -1047,12 +1171,8 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
      * An edit to a held message replaces it in the batch.
      */
     private void queueForWebhook(String type, InboxEntry e, String guildId, List<String> memberGuildIds,
-                                 Place place, boolean immediate, boolean perChannel, String keyword) {
-        queueForWebhook(type, e, guildId, memberGuildIds, place, immediate, perChannel, false, keyword);
-    }
-
-    private void queueForWebhook(String type, InboxEntry e, String guildId, List<String> memberGuildIds,
-                                 Place place, boolean immediate, boolean perChannel, boolean slow, String keyword) {
+                                 Place place, boolean immediate, boolean perChannel, boolean slow, String keyword,
+                                 String reason) {
         Route route = routes.get(guildId);
         if (route == null) {
             return; // server has no agent webhook configured
@@ -1068,7 +1188,9 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                 }
             }
             entries.add(e);
-            forwardToWebhook(new Batch(type, route, guildId, memberGuildIds, place, batched, keyword), entries, false);
+            Batch now = new Batch(type, route, guildId, memberGuildIds, place, batched, keyword);
+            now.reason = reason;
+            forwardToWebhook(now, entries, false);
             return;
         }
         String key = perChannel ? channelKey(place.channelId()) : senderKey(type, e.userId(), place.channelId());
@@ -1078,6 +1200,9 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                 batch = new Batch(type, route, guildId, memberGuildIds, place, perChannel, keyword);
                 batch.slow = slow;
                 pending.put(key, batch);
+            }
+            batch.reason = WakeLabels.stronger(batch.reason, reason);
+            if (batch.timer == null && batch.entries.isEmpty()) {
                 if (!perChannel) {
                     Batch mine = batch;
                     batch.timer = scheduler.schedule(() -> flush(key, mine), coalesceMillis, TimeUnit.MILLISECONDS);
@@ -1175,8 +1300,13 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             }
         }
         saveStats();
+        writeHeartbeat();
         scheduler.shutdownNow();
     }
+
+    /** Everything needed to send one push, and to queue it for later if the agent cannot be reached. */
+    private record Delivery(Route route, String body, String retryBody, String label, List<String> inboxIds,
+                            List<String> messageIds, String type, String guildId, String placeId, String channelLabel) {}
 
     /**
      * Builds and sends one webhook call for one or more messages from the same sender. The payload
@@ -1187,54 +1317,75 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         InboxEntry first = entries.get(0);
         String label = batch.type + " " + first.messageId() + (entries.size() > 1 ? " (+" + (entries.size() - 1) + ")" : "")
                 + " -> " + liveName(batch.guildId);
-        String routeId = batch.guildId;
-        count(batch.guildId, batch.place.channelId() == null ? "DM" : batch.place.channelName(), batch.type);
+        boolean dm = batch.place.channelId() == null;
+        String channelLabel = dm ? "DM" : batch.place.channelName();
+        count(batch.guildId, channelLabel, batch.type);
         String heldJson = heldJson(batch.guildId);
+        long seq = nextSeq(batch.guildId);
+        String placeId = dm ? dmChannelIds.get(first.userId()) : batch.place.channelId();
         if (sync) {
             // Shutdown flush: no time for a context fetch, send what we have.
-            HttpRequest request = buildRequest(batch, entries, "[]", heldJson, false);
+            String body = buildBody(batch, entries, "[]", false, heldJson, false, seq);
+            Delivery d = new Delivery(batch.route, body, buildBody(batch, entries, "[]", false, heldJson, true, seq), label,
+                    inboxIds(batch, entries), messageIds(entries), batch.type, batch.guildId, placeId, channelLabel);
             try {
-                HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                HttpResponse<String> response = httpClient.send(post(batch.route, body), HttpResponse.BodyHandlers.ofString());
                 if (response.statusCode() < 300) {
-                    markRead(inboxIds(batch, entries));
+                    markRead(d.inboxIds());
                     if (!"message_edited".equals(batch.type)) {
-                        wakeFilter.markHandled(messageIds(entries));
+                        wakeFilter.markHandled(d.messageIds());
                     }
                 } else {
                     System.err.println("Message webhook returned HTTP " + response.statusCode() + " for " + label + " during shutdown flush");
-                    noteDeliveryFailure(batch.type, entries);
+                    giveUpOrQueue(d, retriable(response.statusCode()));
                 }
             } catch (Exception ex) {
                 System.err.println("Message webhook delivery failed for " + label + " during shutdown flush: " + ex.getMessage());
-                noteDeliveryFailure(batch.type, entries);
+                giveUpOrQueue(d, true);
             }
             return;
         }
-        // Fetch the last few messages of the conversation (before this batch) so the agent can
+        // Fetch the earlier messages of the conversation (before this batch) so the agent can
         // usually reply without a read_private_messages / read_messages round trip.
-        RestAction<MessageHistory> history;
-        if (batch.place.channelId() == null) {
-            history = jda.openPrivateChannelById(first.userId())
-                    .flatMap(pc -> pc.getHistoryBefore(first.messageId(), CONTEXT_MESSAGES));
-        } else {
-            MessageChannel channel = jda.getChannelById(MessageChannel.class, batch.place.channelId());
-            history = channel == null ? null : channel.getHistoryBefore(first.messageId(), CONTEXT_MESSAGES);
+        int wanted = Math.min(WakeSettings.MAX_CONTEXT_MESSAGES, settings.of(batch.guildId).contextMessages);
+        RestAction<MessageHistory> history = null;
+        if (wanted > 0) {
+            if (dm) {
+                history = jda.openPrivateChannelById(first.userId())
+                        .flatMap(pc -> pc.getHistoryBefore(first.messageId(), wanted));
+            } else {
+                MessageChannel channel = jda.getChannelById(MessageChannel.class, batch.place.channelId());
+                history = channel == null ? null : channel.getHistoryBefore(first.messageId(), wanted);
+            }
         }
+        java.util.function.BiConsumer<String, Boolean> send = (ctx, complete) -> sendWebhook(new Delivery(batch.route,
+                buildBody(batch, entries, ctx, complete, heldJson, false, seq),
+                buildBody(batch, entries, ctx, complete, heldJson, true, seq), label,
+                inboxIds(batch, entries), messageIds(entries), batch.type, batch.guildId, placeId, channelLabel), 1);
         if (history == null) {
-            sendWebhook(buildRequest(batch, entries, "[]", heldJson, false), buildRequest(batch, entries, "[]", heldJson, true),
-                    label, 1, inboxIds(batch, entries), messageIds(entries), batch.type, routeId);
+            send.accept("[]", false);
             return;
         }
         history.queue(
                 h -> {
-                    String ctx = recentMessagesJson(h.getRetrievedHistory());
-                    sendWebhook(buildRequest(batch, entries, ctx, heldJson, false), buildRequest(batch, entries, ctx, heldJson, true),
-                            label, 1, inboxIds(batch, entries), messageIds(entries), batch.type, routeId);
+                    List<Message> earlier = new ArrayList<>(h.getRetrievedHistory());
+                    earlier.sort((x, y) -> x.getTimeCreated().compareTo(y.getTimeCreated()));
+                    boolean reachedStart = earlier.size() < wanted;
+                    boolean[] fromBot = new boolean[earlier.size()];
+                    int[] lengths = new int[earlier.size()];
+                    long self = jda.getSelfUser().getIdLong();
+                    for (int i = 0; i < earlier.size(); i++) {
+                        fromBot[i] = earlier.get(i).getAuthor().getIdLong() == self;
+                        lengths[i] = Math.min(CONTEXT_TEXT_LIMIT, earlier.get(i).getContentDisplay().length()) + 40;
+                    }
+                    int[] window = WakeLabels.contextWindow(fromBot, lengths, MIN_CONTEXT_MESSAGES,
+                            settings.of(batch.guildId).contextChars);
+                    boolean complete = window[1] == 1 || (reachedStart && window[0] == 0);
+                    send.accept(recentMessagesJson(earlier.subList(window[0], earlier.size())), complete);
                 },
                 err -> {
                     System.err.println("Message webhook: could not fetch context for " + label + ": " + err.getMessage() + "; sending without it");
-                    sendWebhook(buildRequest(batch, entries, "[]", heldJson, false), buildRequest(batch, entries, "[]", heldJson, true),
-                            label, 1, inboxIds(batch, entries), messageIds(entries), batch.type, routeId);
+                    send.accept("[]", false);
                 });
     }
 
@@ -1246,15 +1397,15 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
      * After a push fails for good: an original message may be claimed again if Discord
      * redelivers it; an edit drops its snapshot so a later copy of that correction is pushed.
      */
-    private void noteDeliveryFailure(String type, List<InboxEntry> entries) {
-        List<String> ids = messageIds(entries);
-        if ("message_edited".equals(type)) {
-            for (InboxEntry e : entries) {
-                wakeFilter.forgetSnapshot(e.messageId());
-            }
+    private void noteDeliveryFailure(String type, List<String> messageIds) {
+        if (messageIds == null || messageIds.isEmpty()) {
             return;
         }
-        wakeFilter.releaseFailed(ids);
+        if ("message_edited".equals(type)) {
+            messageIds.forEach(wakeFilter::forgetSnapshot);
+            return;
+        }
+        wakeFilter.releaseFailed(messageIds);
     }
 
     /** Oldest first: {@code [{"from","fromUserId","isBot","at","atIso","text","attachments":[names]}]}. */
@@ -1267,11 +1418,24 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                         + "\"isBot\":" + m.getAuthor().isBot() + ","
                         + "\"at\":\"" + escape(compact.time(m.getTimeCreated())) + "\","
                         + "\"atIso\":\"" + escape(m.getTimeCreated().toString()) + "\","
-                        + "\"text\":\"" + escape(m.getContentDisplay()) + "\","
+                        + "\"text\":\"" + escape(contextText(m)) + "\","
                         + "\"attachments\":[" + m.getAttachments().stream()
                                 .map(a -> "\"" + escape(a.getFileName()) + "\"").collect(Collectors.joining(",")) + "]"
                         + "}")
                 .collect(Collectors.joining(",", "[", "]"));
+    }
+
+    /** An earlier message's text for context: polls and buttons shown, long posts cut with a note of how much. */
+    private static String contextText(Message m) {
+        String text = m.getContentDisplay();
+        String extras = CompactFormatter.extras(m);
+        if (!extras.isEmpty()) {
+            text = text.isBlank() ? extras : text + " " + extras;
+        }
+        if (text.length() > CONTEXT_TEXT_LIMIT) {
+            text = text.substring(0, CONTEXT_TEXT_LIMIT) + " ...(+" + (text.length() - CONTEXT_TEXT_LIMIT) + " chars)";
+        }
+        return text;
     }
 
     /**
@@ -1279,9 +1443,12 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
      * receivedAt are the first message's, content is all messages joined by newlines) and adds
      * messageIds, messageCount, sender details for the routed server, recentMessages, and isRetry.
      */
-    private HttpRequest buildRequest(Batch batch, List<InboxEntry> entries, String recentMessagesJson,
-                                     String heldMemberEventsJson, boolean isRetry) {
+    private String buildBody(Batch batch, List<InboxEntry> entries, String recentMessagesJson, boolean contextComplete,
+                             String heldMemberEventsJson, boolean isRetry, long seq) {
         InboxEntry first = entries.get(0);
+        boolean onlyAcks = entries.stream().allMatch(DmInboxService::isAckOnly);
+        String reason = batch.reason == null ? WakeLabels.WATCHED_CHANNEL : batch.reason;
+        boolean late = entries.stream().anyMatch(x -> lateIds.contains(x.messageId()));
         List<String> attachments = entries.stream().flatMap(x -> x.attachmentUrls().stream()).toList();
         boolean dm = batch.place.channelId() == null;
         Guild routed = jda.getGuildById(batch.guildId);
@@ -1315,7 +1482,15 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
 
         String json = "{"
                 + "\"type\":\"" + batch.type + "\","
+                + "\"wakeId\":\"" + escape(batch.guildId) + "-" + seq + "\","
+                + "\"wakeSeq\":" + seq + ","
                 + "\"isRetry\":" + isRetry + ","
+                // urgent, respond or fyi: how much attention this wake deserves, and why it was sent
+                + "\"attention\":\"" + WakeLabels.attention(reason, onlyAcks) + "\","
+                + "\"attentionReason\":\"" + (onlyAcks && !WakeLabels.URGENT_KEYWORD.equals(reason) ? WakeLabels.ACKNOWLEDGEMENT : reason) + "\","
+                + "\"addressedToBot\":" + WakeLabels.addressedToBot(reason) + ","
+                + "\"deliveredLate\":" + late + ","
+                + "\"lateReason\":" + (late ? "\"bot_restart\"" : "null") + ","
                 + "\"urgent\":" + (batch.urgentKeyword != null) + ","
                 + "\"matchedKeyword\":" + jsonOrNull(batch.urgentKeyword) + ","
                 + "\"batched\":" + batch.perChannel + ","
@@ -1352,9 +1527,45 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                         .map(u -> "\"" + escape(u) + "\"").collect(Collectors.joining(",")) + "],"
                 + "\"messages\":" + messages + ","
                 + "\"recentMessages\":" + recentMessagesJson + ","
+                // true when recentMessages reaches back to the bot's own last post here: nothing in between is missing
+                + "\"contextComplete\":" + contextComplete + ","
+                + "\"journalNotes\":" + journalJson(batch.guildId) + ","
+                + "\"senderRoster\":" + (senderCount > 1 ? "{}" : rosterJson(first.userId())) + ","
                 + "\"heldMemberEvents\":" + heldMemberEventsJson
                 + "}";
-        return post(batch.route, json);
+        return json;
+    }
+
+    /** The latest journal notes for this server, so the agent starts from what was already handled. */
+    private String journalJson(String guildId) {
+        try {
+            java.util.function.BiFunction<String, Integer, List<String>> provider = journalProvider;
+            List<String> notes = provider == null ? List.of() : provider.apply(guildId, JOURNAL_IN_PUSH);
+            return notes.stream().map(n -> "\"" + escape(n) + "\"").collect(Collectors.joining(",", "[", "]"));
+        } catch (Exception ex) {
+            return "[]";
+        }
+    }
+
+    /** The sender's roster fields (work identifiers), so no lookup is needed to know who they are. */
+    private String rosterJson(String userId) {
+        try {
+            java.util.function.Function<String, Map<String, String>> provider = rosterProvider;
+            Map<String, String> fields = provider == null ? Map.of() : provider.apply(userId);
+            return fields.entrySet().stream()
+                    .map(e -> "\"" + escape(e.getKey()) + "\":\"" + escape(e.getValue()) + "\"")
+                    .collect(Collectors.joining(",", "{", "}"));
+        } catch (Exception ex) {
+            return "{}";
+        }
+    }
+
+    public void setJournalProvider(java.util.function.BiFunction<String, Integer, List<String>> provider) {
+        this.journalProvider = provider;
+    }
+
+    public void setRosterProvider(java.util.function.Function<String, Map<String, String>> provider) {
+        this.rosterProvider = provider;
     }
 
     /**
@@ -1413,7 +1624,7 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         }
     }
 
-    @Tool(name = "get_push_stats", description = "How many webhook pushes (agent wakes) the bot sent, per server, event type and channel, over the last days, counted by the bot itself. Also shows wakes avoided: acknowledgement-only messages held for the next push (held_ack), member joins and leaves held (held_member_joined, held_member_left) and edits that changed nothing (skipped_unchanged_edit). Use it to see which channels cost the most wakes and to tune watch modes with set_channel_watch. Counting starts when this version was deployed.")
+    @Tool(name = "get_push_stats", description = "How many webhook pushes (agent wakes) the bot sent, per server, event type and channel, over the last days, counted by the bot itself. Also shows wakes avoided: acknowledgement-only messages held for the next push (held_ack), member joins and leaves held (held_member_joined, held_member_left) and edits that changed nothing (skipped_unchanged_edit). For message wakes it also shows how many led to no reply or reaction from the bot in that channel or DM within 10 minutes, per channel: a high share means the channel wakes you for things that need nothing, so a slower mode (batched, slow, digest) fits it. Delivery problems (pushes queued for retry, delivered late, or given up after an hour) are listed too. Use it to see which channels cost the most wakes and to tune watch modes with set_channel_watch. Counting starts when each figure was first deployed.")
     public String getPushStats(@ToolParam(description = "How many days back, 1-35 (default 7)", required = false) String days,
                                @ToolParam(description = "Only this server", required = false) String guildId) {
         int n = 7;
@@ -1429,13 +1640,19 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
         // guild -> type -> count, and guild -> channel -> count (wakes only)
         Map<String, Map<String, Integer>> byType = new java.util.TreeMap<>();
         Map<String, Map<String, Integer>> byChannel = new java.util.TreeMap<>();
+        // guild -> channel -> {wakes the bot acted on, wakes with no visible action}
+        Map<String, Map<String, int[]>> outcomesByChannel = new HashMap<>();
         for (Map.Entry<String, Integer> e : pushStats.entrySet()) {
             String[] f = e.getKey().split("\t");
             if (f.length != 4 || f[0].compareTo(from) < 0 || (only != null && !only.equals(f[1]))) {
                 continue;
             }
             byType.computeIfAbsent(f[1], k -> new java.util.TreeMap<>()).merge(f[3], e.getValue(), Integer::sum);
-            if (!f[3].startsWith("held_") && !f[3].startsWith("skipped_") && !"-".equals(f[2])) {
+            if (f[3].startsWith("outcome_")) {
+                int[] o = outcomesByChannel.computeIfAbsent(f[1], k -> new HashMap<>()).computeIfAbsent(f[2], k -> new int[2]);
+                o[f[3].equals("outcome_acted") ? 0 : 1] += e.getValue();
+            } else if (!f[3].startsWith("held_") && !f[3].startsWith("skipped_") && !f[3].startsWith("delivery_")
+                    && !"-".equals(f[2])) {
                 byChannel.computeIfAbsent(f[1], k -> new HashMap<>()).merge(f[2], e.getValue(), Integer::sum);
             }
         }
@@ -1447,9 +1664,14 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             int wakes = 0;
             List<String> sent = new ArrayList<>();
             List<String> avoided = new ArrayList<>();
+            List<String> delivery = new ArrayList<>();
             for (Map.Entry<String, Integer> t : g.getValue().entrySet()) {
                 if (t.getKey().startsWith("held_") || t.getKey().startsWith("skipped_")) {
                     avoided.add(t.getKey() + " " + t.getValue());
+                } else if (t.getKey().startsWith("delivery_")) {
+                    delivery.add(t.getKey().substring(9) + " " + t.getValue());
+                } else if (t.getKey().startsWith("outcome_")) {
+                    continue; // shown per channel below
                 } else {
                     wakes += t.getValue();
                     sent.add(t.getKey() + " " + t.getValue());
@@ -1468,6 +1690,31 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             }
             if (!avoided.isEmpty()) {
                 out.append("  wakes avoided: ").append(String.join(", ", avoided)).append("\n");
+            }
+            Map<String, int[]> outcomes = outcomesByChannel.get(g.getKey());
+            if (outcomes != null) {
+                int acted = 0;
+                int none = 0;
+                for (int[] o : outcomes.values()) {
+                    acted += o[0];
+                    none += o[1];
+                }
+                out.append("  no reply or reaction from the bot within 10 min: ").append(none).append(" of ").append(acted + none)
+                   .append(" message wake(s) (").append(Math.round(100.0 * none / Math.max(1, acted + none))).append("%)\n");
+                out.append("    by channel: ").append(outcomes.entrySet().stream()
+                        .filter(c -> c.getValue()[1] > 0)
+                        .sorted((a, b) -> b.getValue()[1] - a.getValue()[1]).limit(12)
+                        .map(c -> ("DM".equals(c.getKey()) ? "DM" : "#" + c.getKey()) + " " + c.getValue()[1] + " of "
+                                + (c.getValue()[0] + c.getValue()[1]))
+                        .collect(Collectors.joining(", "))).append("\n");
+            }
+            if (!delivery.isEmpty() || outbox.size(g.getKey()) > 0) {
+                out.append("  delivery problems: ").append(delivery.isEmpty() ? "none recorded" : String.join(", ", delivery))
+                   .append("; waiting in the retry queue now: ").append(outbox.size(g.getKey())).append("\n");
+            }
+            int held = digest.size(g.getKey());
+            if (held > 0) {
+                out.append("  waiting for the next digest: ").append(held).append(" message(s)\n");
             }
         }
         return out.toString().stripTrailing();
@@ -1530,6 +1777,11 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
      * server without a webhook.
      */
     public void pushEvent(String guildId, String type, Map<String, Object> fields) {
+        sendEvent(guildId, type, fields, List.of());
+    }
+
+    /** {@code messageIds}: channel messages this event delivers (a digest), marked handled once it is accepted. */
+    private void sendEvent(String guildId, String type, Map<String, Object> fields, List<String> messageIds) {
         Route route = guildId == null ? null : routes.get(guildId);
         if (route == null) {
             return;
@@ -1539,106 +1791,352 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
             return;
         }
         count(guildId, null, type);
-        String heldJson = heldJson(guildId);
+        String body = eventBody(guildId, type, fields, nextSeq(guildId));
+        Delivery d = new Delivery(route, body + ",\"isRetry\":false}", body + ",\"isRetry\":true}",
+                type + " -> " + liveName(guildId), List.of(), messageIds, type, guildId, null, null);
+        try {
+            sendWebhook(d, 1);
+        } catch (Exception ex) {
+            System.err.println("Message webhook: failed to send " + type + " to " + liveName(guildId) + ": " + ex.getMessage());
+            giveUpOrQueue(d, true);
+        }
+    }
+
+    /** An event's JSON without its closing brace, so isRetry can be added per attempt. */
+    private String eventBody(String guildId, String type, Map<String, Object> fields, long seq) {
+        return eventBodyWith(guildId, type, fields, seq, heldJson(guildId));
+    }
+
+    private String eventBodyWith(String guildId, String type, Map<String, Object> fields, long seq, String heldJson) {
         StringBuilder json = new StringBuilder("{")
                 .append("\"type\":\"").append(escape(type)).append("\",")
+                .append("\"wakeId\":\"").append(escape(guildId)).append("-").append(seq).append("\",")
+                .append("\"wakeSeq\":").append(seq).append(",")
+                .append("\"attention\":\"").append(WakeLabels.eventAttention(type)).append("\",")
                 .append("\"routedGuildId\":\"").append(escape(guildId)).append("\",")
                 .append("\"routedGuildName\":\"").append(escape(liveName(guildId))).append("\",")
                 .append("\"at\":\"").append(escape(compact.time(OffsetDateTime.now()))).append("\"");
         for (Map.Entry<String, Object> f : fields.entrySet()) {
-            json.append(",\"").append(escape(f.getKey())).append("\":");
-            Object v = f.getValue();
-            if (v == null) {
-                json.append("null");
-            } else if (v instanceof Boolean || v instanceof Number) {
-                json.append(v);
-            } else if (v instanceof java.util.Collection<?> c) {
-                json.append(c.stream().map(x -> "\"" + escape(String.valueOf(x)) + "\"").collect(Collectors.joining(",", "[", "]")));
-            } else {
-                json.append("\"").append(escape(String.valueOf(v))).append("\"");
-            }
+            json.append(",\"").append(escape(f.getKey())).append("\":").append(jsonValue(f.getValue()));
         }
-        String body = json.append(",\"heldMemberEvents\":").append(heldJson).toString();
-        try {
-            sendWebhook(post(route, body + ",\"isRetry\":false}"), post(route, body + ",\"isRetry\":true}"),
-                    type + " -> " + liveName(guildId), 1, List.of(), List.of(), type, guildId);
-        } catch (Exception ex) {
-            System.err.println("Message webhook: failed to send " + type + " to " + liveName(guildId) + ": " + ex.getMessage());
-        }
+        return json.append(",\"heldMemberEvents\":").append(heldJson).toString();
     }
 
-    /**
-     * Sends one webhook request. A network failure or a 5xx is retried once after
-     * {@link #WEBHOOK_RETRY_DELAY}; a 4xx means the receiver rejected the payload, so it is
-     * logged with the response body and not retried.
-     */
     /** Inbox IDs a batch covers: only DMs live in the inbox, channel messages do not. */
     private static List<String> inboxIds(Batch batch, List<InboxEntry> entries) {
         return batch.place.channelId() == null ? entries.stream().map(InboxEntry::messageId).toList() : List.of();
     }
 
-    private void sendWebhook(HttpRequest request, HttpRequest retryRequest, String label, int attempt,
-                             List<String> inboxIds, List<String> messageIds, String type, String routeGuildId) {
-        httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+    /** A failure worth trying again later: the receiver was unreachable, overloaded or erroring, not rejecting the payload. */
+    static boolean retriable(int status) {
+        return status >= 500 || status == 429 || status == 408;
+    }
+
+    /**
+     * Sends one webhook request. A network failure, a 5xx, a 429 or a 408 is retried once after
+     * {@link #WEBHOOK_RETRY_DELAY}; if that fails too the push goes to the wake queue and is
+     * tried again for up to an hour. Any other 4xx means the receiver rejected the payload, so
+     * it is logged with the response body and not retried.
+     */
+    private void sendWebhook(Delivery d, int attempt) {
+        httpClient.sendAsync(post(d.route(), attempt == 1 ? d.body() : d.retryBody()), HttpResponse.BodyHandlers.ofString())
                 .thenAccept(response -> {
                     int status = response.statusCode();
                     if (status < 300) {
-                        // Delivered to an agent: these DMs no longer need the fallback sweep.
-                        markRead(inboxIds);
-                        if (!"message_edited".equals(type)) {
-                            wakeFilter.markHandled(messageIds);
-                        }
-                        consecutiveFailures.remove(routeGuildId);
+                        delivered(d);
                         return;
                     }
-                    if (status >= 500 && attempt == 1) {
-                        System.err.println("Message webhook returned HTTP " + status + " for " + label
-                                + "; retrying once");
-                        retryWebhook(retryRequest, label, inboxIds, messageIds, type, routeGuildId);
+                    if (retriable(status) && attempt == 1) {
+                        System.err.println("Message webhook returned HTTP " + status + " for " + d.label() + "; retrying once");
+                        retryWebhook(d);
                         return;
                     }
-                    recordFailure(routeGuildId, "HTTP " + status);
-                    if (!messageIds.isEmpty()) {
-                        if ("message_edited".equals(type)) {
-                            messageIds.forEach(wakeFilter::forgetSnapshot);
-                        } else {
-                            wakeFilter.releaseFailed(messageIds);
-                        }
-                    }
+                    recordFailure(d.guildId(), "HTTP " + status);
                     String body = response.body() == null ? "" : response.body().strip();
                     if (body.length() > 500) {
                         body = body.substring(0, 500) + "...";
                     }
-                    System.err.println("Message webhook returned HTTP " + status + " for " + label
+                    System.err.println("Message webhook returned HTTP " + status + " for " + d.label()
                             + (attempt > 1 ? " (after retry)" : "")
                             + (body.isEmpty() ? "" : ": " + body));
+                    giveUpOrQueue(d, retriable(status));
                 })
                 .exceptionally(ex -> {
                     if (attempt == 1) {
-                        System.err.println("Message webhook delivery failed for " + label + ": "
+                        System.err.println("Message webhook delivery failed for " + d.label() + ": "
                                 + ex.getMessage() + "; retrying once");
-                        retryWebhook(retryRequest, label, inboxIds, messageIds, type, routeGuildId);
+                        retryWebhook(d);
                     } else {
-                        recordFailure(routeGuildId, String.valueOf(ex.getMessage()));
-                        if (!messageIds.isEmpty()) {
-                            if ("message_edited".equals(type)) {
-                                messageIds.forEach(wakeFilter::forgetSnapshot);
-                            } else {
-                                wakeFilter.releaseFailed(messageIds);
-                            }
-                        }
-                        System.err.println("Message webhook delivery failed for " + label
+                        recordFailure(d.guildId(), String.valueOf(ex.getMessage()));
+                        System.err.println("Message webhook delivery failed for " + d.label()
                                 + " after retry: " + ex.getMessage());
+                        giveUpOrQueue(d, true);
                     }
                     return null;
                 });
     }
 
+    /** An agent accepted the push. */
+    private void delivered(Delivery d) {
+        // Delivered to an agent: these DMs no longer need the fallback sweep.
+        markRead(d.inboxIds());
+        if (!"message_edited".equals(d.type())) {
+            wakeFilter.markHandled(d.messageIds());
+        }
+        consecutiveFailures.remove(d.guildId());
+        if (d.placeId() != null && ("channel_message".equals(d.type()) || "dm_received".equals(d.type()))) {
+            outcomes.noteWake(d.guildId(), d.channelLabel(), d.placeId(), System.currentTimeMillis());
+        }
+    }
+
     /** The retry carries isRetry:true so a receiver that already handled the first attempt can skip it. */
-    private void retryWebhook(HttpRequest retryRequest, String label, List<String> inboxIds,
-                              List<String> messageIds, String type, String routeGuildId) {
+    private void retryWebhook(Delivery d) {
         CompletableFuture.delayedExecutor(WEBHOOK_RETRY_DELAY.toMillis(), TimeUnit.MILLISECONDS)
-                .execute(() -> sendWebhook(retryRequest, retryRequest, label, 2, inboxIds, messageIds, type, routeGuildId));
+                .execute(() -> sendWebhook(d, 2));
+    }
+
+    /**
+     * A push failed for now. If trying later can help, it goes to the wake queue (kept on disk,
+     * retried for up to an hour); otherwise, or when the queue cannot take it, it is given up.
+     */
+    private void giveUpOrQueue(Delivery d, boolean worthRetrying) {
+        if (worthRetrying && outbox.add(d.guildId(), d.type(), d.label(), d.retryBody(), d.inboxIds(), d.messageIds(),
+                System.currentTimeMillis())) {
+            count(d.guildId(), null, "delivery_queued");
+            System.err.println("Message webhook: " + d.label() + " queued for later delivery (" + outbox.size() + " waiting)");
+            return;
+        }
+        count(d.guildId(), null, "delivery_dropped");
+        noteDeliveryFailure(d.type(), d.messageIds());
+    }
+
+    /** Tries the queued pushes that are due; gives up the ones that have waited more than an hour. */
+    private void drainOutbox() {
+        drainOutbox(System.currentTimeMillis());
+    }
+
+    /** {@code now} is a parameter so a test can move the clock past the retry delay. */
+    void drainOutbox(long now) {
+        for (WakeOutbox.Item item : outbox.takeDue(now, 5)) {
+            Route route = routes.get(item.guildId);
+            if (route == null || WakeOutbox.expired(item, now)) {
+                outbox.dropped(item);
+                count(item.guildId, null, "delivery_dropped");
+                noteDeliveryFailure(item.type, item.messageIds);
+                System.err.println("Message webhook: gave up on " + item.label + " after "
+                        + ((now - item.createdAt) / 60_000) + " min in the queue");
+                continue;
+            }
+            String body = WakeOutbox.lateBody(item.body, (now - item.createdAt) / 1000);
+            httpClient.sendAsync(post(route, body), HttpResponse.BodyHandlers.ofString())
+                    .thenAccept(response -> {
+                        if (response.statusCode() < 300) {
+                            outbox.delivered(item);
+                            markRead(item.inboxIds);
+                            if (!"message_edited".equals(item.type)) {
+                                wakeFilter.markHandled(item.messageIds);
+                            }
+                            consecutiveFailures.remove(item.guildId);
+                            count(item.guildId, null, "delivery_late");
+                            System.out.println("Message webhook: delivered " + item.label + " from the queue, "
+                                    + ((System.currentTimeMillis() - item.createdAt) / 1000) + "s late");
+                        } else if (retriable(response.statusCode())) {
+                            outbox.failed(item, System.currentTimeMillis());
+                            recordFailure(item.guildId, "HTTP " + response.statusCode());
+                        } else {
+                            outbox.dropped(item);
+                            count(item.guildId, null, "delivery_dropped");
+                            noteDeliveryFailure(item.type, item.messageIds);
+                            System.err.println("Message webhook returned HTTP " + response.statusCode() + " for queued " + item.label + "; not retried");
+                        }
+                    })
+                    .exceptionally(ex -> {
+                        outbox.failed(item, System.currentTimeMillis());
+                        recordFailure(item.guildId, String.valueOf(ex.getMessage()));
+                        return null;
+                    });
+        }
+    }
+
+    /** How many pushes are waiting in the retry queue for this server (all servers when null). */
+    public int queuedWakes(String guildId) {
+        return guildId == null ? outbox.size() : outbox.size(guildId);
+    }
+
+    // ---- digest, quiet hours, options, test ping ----
+
+    private static final int DIGEST_LINES_IN_PUSH = 80;
+    private static final int DIGEST_TEXT_LIMIT = 300;
+
+    private void releaseDueDigests() {
+        releaseDueDigests(System.currentTimeMillis());
+    }
+
+    /** {@code now} is a parameter so a test can move the clock to the next digest time. */
+    void releaseDueDigests(long now) {
+        for (String guildId : digest.dueGuilds(now)) {
+            releaseDigest(guildId);
+        }
+    }
+
+    /** Sends everything held for this server's digest as one wake. */
+    private void releaseDigest(String guildId) {
+        List<WakeDigest.Line> lines = new ArrayList<>(digest.take(guildId));
+        if (lines.isEmpty()) {
+            return;
+        }
+        lines.sort((a, b) -> Long.compare(a.at(), b.at()));
+        Map<String, Integer> perChannel = new LinkedHashMap<>();
+        for (WakeDigest.Line l : lines) {
+            perChannel.merge("#" + l.channelName() + " (" + l.channelId() + ")", 1, Integer::sum);
+        }
+        List<String> shown = new ArrayList<>();
+        int from = Math.max(0, lines.size() - DIGEST_LINES_IN_PUSH);
+        for (WakeDigest.Line l : lines.subList(from, lines.size())) {
+            String text = l.text().length() > DIGEST_TEXT_LIMIT
+                    ? l.text().substring(0, DIGEST_TEXT_LIMIT) + " ...(+" + (l.text().length() - DIGEST_TEXT_LIMIT) + " chars)" : l.text();
+            shown.add("#" + l.channelName() + " " + compact.time(OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(l.at()), compact.zone()))
+                    + " " + l.from() + ": " + text.replace("\n", " ")
+                    + (l.files() > 0 ? " [" + l.files() + " file(s)]" : "") + (l.edited() ? " (edited)" : "")
+                    + " (id " + l.messageId() + ")");
+        }
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("messageCount", lines.size());
+        f.put("heldSince", compact.time(OffsetDateTime.ofInstant(java.time.Instant.ofEpochMilli(lines.get(0).at()), compact.zone())));
+        f.put("channels", perChannel.entrySet().stream().map(e -> e.getKey() + ": " + e.getValue()).toList());
+        f.put("messages", shown);
+        f.put("omitted", from);
+        f.put("note", "These messages did not wake you when they were posted (digest channel or quiet hours). "
+                + "Nothing here was addressed to the bot or urgent: those woke you at the time. "
+                + (from > 0 ? "The oldest " + from + " are left out here: catch_up with this guildId returns them. " : "")
+                + "read_messages(around=id) shows any one in full.");
+        sendEvent(guildId, "channel_digest", f, lines.stream().map(WakeDigest.Line::messageId).toList());
+    }
+
+    /** This server's wake options (timezone, quiet hours, digest times, context size). */
+    public WakeSettings settings() {
+        return settings;
+    }
+
+    /** How many messages are waiting for this server's next digest, and when it is due (epoch millis, or null). */
+    public int digestHeld(String guildId) {
+        return digest.size(guildId);
+    }
+
+    public Long digestDueAt(String guildId) {
+        return digest.dueAt(guildId);
+    }
+
+    /** Routed servers, as {guildId, name}, in DM priority order. */
+    public List<String[]> routedServers() {
+        List<String[]> out = new ArrayList<>();
+        for (String id : dmPriority) {
+            out.add(new String[] {id, liveName(id)});
+        }
+        return out;
+    }
+
+    /**
+     * Sends a test event to one server's agent and reports what came back. It is a real wake:
+     * the agent runs once, sees type test_ping, and has nothing to do.
+     */
+    public String testWebhook(String guildId, String note) {
+        Route route = guildId == null ? null : routes.get(guildId.trim());
+        if (route == null) {
+            throw new IllegalArgumentException("That server has no agent webhook configured");
+        }
+        Map<String, Object> f = new LinkedHashMap<>();
+        f.put("note", note == null || note.isBlank() ? "Connection test. No action needed." : note.strip());
+        long seq = nextSeq(route.guildId());
+        String body = eventBodyWith(route.guildId(), "test_ping", f, seq, "[],\"heldMessages\":[]") + ",\"isRetry\":false}";
+        long start = System.nanoTime();
+        try {
+            HttpResponse<String> response = httpClient.send(post(route, body), HttpResponse.BodyHandlers.ofString());
+            long ms = (System.nanoTime() - start) / 1_000_000;
+            if (response.statusCode() < 300) {
+                return "The " + liveName(route.guildId()) + " agent's endpoint accepted the test (HTTP " + response.statusCode()
+                        + ", " + ms + " ms, wake number " + seq + "). The agent was woken once with type test_ping.";
+            }
+            String text = response.body() == null ? "" : response.body().strip();
+            return "The " + liveName(route.guildId()) + " agent's endpoint answered HTTP " + response.statusCode() + " after " + ms
+                    + " ms" + (text.isEmpty() ? "." : ": " + (text.length() > 300 ? text.substring(0, 300) + "..." : text));
+        } catch (Exception ex) {
+            return "Could not reach the " + liveName(route.guildId()) + " agent's endpoint: " + ex.getMessage();
+        }
+    }
+
+    // ---- wake numbers, heartbeat, outcomes ----
+
+    /** The next wake number for this server. Numbers only go up, across restarts, so a receiver can spot a gap. */
+    private synchronized long nextSeq(String guildId) {
+        long next = wakeSeq.merge(guildId, 1L, Long::sum);
+        if (seqFile != null) {
+            try {
+                List<String> lines = new ArrayList<>();
+                for (Map.Entry<String, Long> e : wakeSeq.entrySet()) {
+                    lines.add(e.getKey() + " " + e.getValue());
+                }
+                Path tmp = seqFile.resolveSibling(seqFile.getFileName() + ".tmp");
+                Files.write(tmp, lines, StandardCharsets.UTF_8);
+                Files.move(tmp, seqFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (Exception ex) {
+                System.err.println("Could not save wake numbers to " + seqFile + ": " + ex.getMessage());
+            }
+        }
+        return next;
+    }
+
+    private void loadSeq() {
+        if (seqFile == null || !Files.exists(seqFile)) {
+            return;
+        }
+        try {
+            for (String line : Files.readAllLines(seqFile, StandardCharsets.UTF_8)) {
+                String[] f = line.trim().split("\\s+");
+                if (f.length == 2) {
+                    wakeSeq.put(f[0], Long.parseLong(f[1]));
+                }
+            }
+        } catch (Exception ex) {
+            System.err.println("Could not load wake numbers from " + seqFile + ": " + ex.getMessage());
+        }
+    }
+
+    private long readHeartbeat() {
+        if (heartbeatFile == null || !Files.exists(heartbeatFile)) {
+            return 0;
+        }
+        try {
+            return Long.parseLong(Files.readString(heartbeatFile, StandardCharsets.UTF_8).trim());
+        } catch (Exception ex) {
+            return 0;
+        }
+    }
+
+    private void writeHeartbeat() {
+        if (heartbeatFile == null) {
+            return;
+        }
+        try {
+            Files.writeString(heartbeatFile, String.valueOf(System.currentTimeMillis()), StandardCharsets.UTF_8);
+        } catch (Exception ex) {
+            // a missed heartbeat only widens the window looked at after the next restart
+        }
+    }
+
+    /** Runs a background job without letting one failure stop its schedule. */
+    private static void quietly(String what, Runnable job) {
+        try {
+            job.run();
+        } catch (Throwable t) {
+            System.err.println("Background job '" + what + "' failed: " + t.getMessage());
+        }
+    }
+
+    private void settleOutcomes() {
+        for (WakeOutcomes.Result r : outcomes.settle(System.currentTimeMillis())) {
+            count(r.guildId(), r.channelLabel(), r.acted() ? "outcome_acted" : "outcome_none");
+        }
     }
 
     /**

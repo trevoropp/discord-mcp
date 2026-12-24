@@ -1,0 +1,259 @@
+package dev.saseq.services;
+
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** The rules behind wake labels, context, quiet hours, digests, the retry queue and the no-action figures. */
+class WakeLogicTest {
+
+    private static final ZoneId HST = ZoneId.of("Pacific/Honolulu");
+
+    private static long at(int day, int hour, int minute) {
+        return ZonedDateTime.of(2026, 12, day, hour, minute, 0, 0, HST).toInstant().toEpochMilli();
+    }
+
+    // ---- labels ----
+
+    @Test
+    void labelsFollowWhyTheMessageWasPushed() {
+        assertEquals("urgent", WakeLabels.attention(WakeLabels.URGENT_KEYWORD, false));
+        assertEquals("urgent", WakeLabels.attention(WakeLabels.URGENT_KEYWORD, true));
+        for (String reason : List.of(WakeLabels.MENTION, WakeLabels.REPLY_TO_BOT, WakeLabels.DM, WakeLabels.LOOKS_ADDRESSED,
+                WakeLabels.FAST_CHANNEL)) {
+            assertEquals("respond", WakeLabels.attention(reason, false), reason);
+        }
+        assertEquals("fyi", WakeLabels.attention(WakeLabels.WATCHED_CHANNEL, false));
+        assertEquals("fyi", WakeLabels.attention(WakeLabels.EDIT, false));
+        assertEquals("fyi", WakeLabels.attention(WakeLabels.DM, true)); // a DM that only says thanks
+        assertEquals("fyi", WakeLabels.attention(null, false));
+    }
+
+    @Test
+    void channelReasonPicksTheStrongest() {
+        assertEquals(WakeLabels.URGENT_KEYWORD, WakeLabels.channelReason(true, true, true, true, true));
+        assertEquals(WakeLabels.MENTION, WakeLabels.channelReason(false, true, true, true, true));
+        assertEquals(WakeLabels.REPLY_TO_BOT, WakeLabels.channelReason(false, false, true, true, true));
+        assertEquals(WakeLabels.LOOKS_ADDRESSED, WakeLabels.channelReason(false, false, false, true, true));
+        assertEquals(WakeLabels.FAST_CHANNEL, WakeLabels.channelReason(false, false, false, false, true));
+        assertEquals(WakeLabels.WATCHED_CHANNEL, WakeLabels.channelReason(false, false, false, false, false));
+        // a batch keeps the strongest reason among its messages, whatever order they came in
+        assertEquals(WakeLabels.MENTION, WakeLabels.stronger(WakeLabels.WATCHED_CHANNEL, WakeLabels.MENTION));
+        assertEquals(WakeLabels.MENTION, WakeLabels.stronger(WakeLabels.MENTION, WakeLabels.WATCHED_CHANNEL));
+        assertEquals(WakeLabels.FAST_CHANNEL, WakeLabels.stronger(null, WakeLabels.FAST_CHANNEL));
+        assertTrue(WakeLabels.addressedToBot(WakeLabels.DM));
+        assertTrue(WakeLabels.addressedToBot(WakeLabels.LOOKS_ADDRESSED));
+        assertFalse(WakeLabels.addressedToBot(WakeLabels.FAST_CHANNEL));
+        assertFalse(WakeLabels.addressedToBot(WakeLabels.URGENT_KEYWORD));
+    }
+
+    @Test
+    void eventsAreRespondUnlessKnownToNeedNothing() {
+        assertEquals("fyi", WakeLabels.eventAttention("approval_resolved"));
+        assertEquals("fyi", WakeLabels.eventAttention("channel_digest"));
+        assertEquals("fyi", WakeLabels.eventAttention("test_ping"));
+        assertEquals("respond", WakeLabels.eventAttention("button_clicked"));
+        assertEquals("respond", WakeLabels.eventAttention("no_reply"));
+        assertEquals("respond", WakeLabels.eventAttention("something_new"));
+    }
+
+    // ---- context ----
+
+    @Test
+    void contextStartsAtTheBotsLastPost() {
+        // 10 earlier messages, the bot spoke at index 7: keep at least 6, so start at 4
+        boolean[] bot = new boolean[10];
+        bot[7] = true;
+        int[] len = {100, 100, 100, 100, 100, 100, 100, 100, 100, 100};
+        assertArrayEquals(new int[] {4, 1}, WakeLabels.contextWindow(bot, len, 6, 3000));
+        // the bot spoke long ago (index 1): everything since rides along
+        boolean[] early = new boolean[10];
+        early[1] = true;
+        assertArrayEquals(new int[] {1, 1}, WakeLabels.contextWindow(early, len, 6, 3000));
+        // the bot is not in the window at all: everything fetched, and the context is not complete
+        assertArrayEquals(new int[] {0, 0}, WakeLabels.contextWindow(new boolean[10], len, 6, 3000));
+        // over the size limit: the oldest are dropped, and the context no longer reaches the bot's post
+        assertArrayEquals(new int[] {5, 0}, WakeLabels.contextWindow(early, len, 6, 500));
+        // one huge message still goes out alone
+        assertArrayEquals(new int[] {2, 0}, WakeLabels.contextWindow(new boolean[3], new int[] {10, 10, 9000}, 6, 500));
+        // nothing earlier at all
+        assertArrayEquals(new int[] {0, 0}, WakeLabels.contextWindow(new boolean[0], new int[0], 6, 3000));
+    }
+
+    // ---- quiet hours and digest times ----
+
+    @Test
+    void quietHoursCrossMidnight() {
+        assertTrue(WakeSettings.inQuiet("22:00-05:00", HST, at(23, 23, 0)));
+        assertTrue(WakeSettings.inQuiet("22:00-05:00", HST, at(24, 4, 59)));
+        assertFalse(WakeSettings.inQuiet("22:00-05:00", HST, at(24, 5, 0)));
+        assertFalse(WakeSettings.inQuiet("22:00-05:00", HST, at(23, 21, 59)));
+        assertTrue(WakeSettings.inQuiet("13:00-14:00", HST, at(23, 13, 30)));
+        assertFalse(WakeSettings.inQuiet("", HST, at(23, 23, 0)));
+        assertEquals(at(24, 5, 0), WakeSettings.quietEnd("22:00-05:00", HST, at(23, 23, 0)));
+        assertEquals(at(24, 5, 0), WakeSettings.quietEnd("22:00-05:00", HST, at(24, 1, 0)));
+        // the same instant is not quiet in Texas, four hours ahead: 3 AM Honolulu is 7 AM Chicago
+        assertFalse(WakeSettings.inQuiet("22:00-05:00", ZoneId.of("America/Chicago"), at(24, 3, 0)));
+        assertThrows(IllegalArgumentException.class, () -> WakeSettings.parseRange("22:00"));
+        assertThrows(IllegalArgumentException.class, () -> WakeSettings.parseRange("22:00-22:00"));
+        assertThrows(IllegalArgumentException.class, () -> WakeSettings.parseRange("25:00-05:00"));
+    }
+
+    @Test
+    void heldMessagesGoOutAtTheNextDigestOrWhenQuietHoursEnd() {
+        String times = "08:00,12:00,16:00,20:00";
+        assertEquals(at(23, 12, 0), WakeSettings.nextRelease("", times, HST, at(23, 9, 15)));
+        assertEquals(at(24, 8, 0), WakeSettings.nextRelease("", times, HST, at(23, 20, 0))); // exactly at a time: the next one
+        // during quiet hours: when they end
+        assertEquals(at(24, 5, 0), WakeSettings.nextRelease("22:00-05:00", times, HST, at(23, 23, 30)));
+        // a digest time that falls inside quiet hours waits for their end
+        assertEquals(at(24, 5, 0), WakeSettings.nextRelease("19:00-05:00", times, HST, at(23, 18, 0)));
+        assertEquals("08:00,12:00", String.join(",", WakeSettings.parseTimes("12:00, 8:00,12:00").stream().map(Object::toString).toList()));
+    }
+
+    @Test
+    void optionsAreCheckedSavedAndReloaded() throws Exception {
+        Path file = Files.createTempDirectory("wake-options").resolve("wake-options.txt");
+        WakeSettings settings = new WakeSettings(file, HST);
+        assertEquals("", settings.of("1").quietHours);
+        assertEquals(20, settings.of("1").contextMessages);
+        assertFalse(settings.inQuietHours("1", at(23, 23, 0)));
+        settings.update("1", "America/Chicago", "22:00 - 5:00", null, 6, null);
+        assertThrows(IllegalArgumentException.class, () -> settings.update("1", "Mars/Olympus", null, null, null, null));
+        assertThrows(IllegalArgumentException.class, () -> settings.update("1", null, null, null, 99, null));
+        WakeSettings reloaded = new WakeSettings(file, HST);
+        assertEquals("22:00-05:00", reloaded.of("1").quietHours);
+        assertEquals("America/Chicago", reloaded.zone("1").getId());
+        assertEquals(6, reloaded.of("1").contextMessages);
+        assertEquals(WakeSettings.DEFAULT_DIGEST_TIMES, reloaded.of("1").digestTimes);
+        assertEquals(HST, reloaded.zone("2"));
+        reloaded.update("1", null, "off", null, null, null);
+        assertEquals("", reloaded.of("1").quietHours);
+        assertEquals(6, reloaded.of("1").contextMessages); // other options untouched
+    }
+
+    @Test
+    void onlyOrdinaryMessagesWaitForTheDigest() {
+        // digest channel: held unless it looks addressed to the bot
+        assertTrue(WakePolicy.holdForDigest(true, false, false, false));
+        assertFalse(WakePolicy.holdForDigest(true, false, false, true));
+        // quiet hours: held even if it looks addressed, in any watched channel
+        assertTrue(WakePolicy.holdForDigest(false, true, false, true));
+        // a mention, a reply to the bot or a safety keyword is never held
+        assertFalse(WakePolicy.holdForDigest(true, true, true, false));
+        // neither digest channel nor quiet hours: the normal modes apply
+        assertFalse(WakePolicy.holdForDigest(false, false, false, false));
+    }
+
+    @Test
+    void digestBufferSurvivesARestartAndReplacesEdits() throws Exception {
+        Path file = Files.createTempDirectory("wake-digest").resolve("wake-digest.txt");
+        WakeDigest digest = new WakeDigest(file);
+        digest.add("g1", new WakeDigest.Line("c1", "team-chat", "m1", "u1", "Ana", 1000, "first\tdraft\nline two", 0, false), 9000);
+        digest.add("g1", new WakeDigest.Line("c1", "team-chat", "m2", "u2", "Ben", 2000, "second", 2, false), 5000);
+        assertTrue(digest.replaceIfHeld("g1", new WakeDigest.Line("c1", "team-chat", "m1", "u1", "Ana", 1000, "first, corrected", 0, true)));
+        assertFalse(digest.replaceIfHeld("g1", new WakeDigest.Line("c1", "team-chat", "m9", "u1", "Ana", 1000, "x", 0, true)));
+        assertTrue(digest.dueGuilds(4999).isEmpty());
+        assertEquals(List.of("g1"), digest.dueGuilds(5000)); // the earliest due time wins
+
+        WakeDigest reloaded = new WakeDigest(file);
+        assertEquals(2, reloaded.size("g1"));
+        assertEquals(List.of("g1"), reloaded.dueGuilds(5000));
+        List<WakeDigest.Line> lines = reloaded.take("g1");
+        assertEquals("first, corrected", lines.get(0).text());
+        assertTrue(lines.get(0).edited());
+        assertEquals(2, lines.get(1).files());
+        assertEquals(0, reloaded.size("g1"));
+        assertTrue(new WakeDigest(file).dueGuilds(Long.MAX_VALUE).isEmpty());
+    }
+
+    // ---- retry queue ----
+
+    @Test
+    void undeliveredWakesAreRetriedWithLongerWaitsThenGivenUp() throws Exception {
+        Path file = Files.createTempDirectory("wake-queue").resolve("wake-queue.txt");
+        WakeOutbox outbox = new WakeOutbox(file);
+        long t0 = 1_000_000;
+        assertTrue(outbox.add("g1", "channel_message", "label one", "{\"a\":1,\"isRetry\":true}", List.of(), List.of("m1"), t0));
+        assertTrue(outbox.carries("m1"));
+        assertFalse(outbox.carries("m2"));
+        assertTrue(outbox.takeDue(t0 + 29_000, 5).isEmpty()); // first try after 30 seconds
+        List<WakeOutbox.Item> due = outbox.takeDue(t0 + 30_000, 5);
+        assertEquals(1, due.size());
+        assertTrue(outbox.takeDue(t0 + 30_000, 5).isEmpty()); // being sent: not handed out twice
+        outbox.failed(due.get(0), t0 + 31_000);
+        assertEquals(t0 + 31_000 + 120_000, due.get(0).nextAt()); // then 2 minutes
+        assertEquals(30_000, WakeOutbox.delayAfter(0));
+        assertEquals(300_000, WakeOutbox.delayAfter(2));
+        assertEquals(900_000, WakeOutbox.delayAfter(50)); // capped at 15 minutes
+        assertFalse(WakeOutbox.expired(due.get(0), t0 + WakeOutbox.MAX_AGE_MILLIS));
+        assertTrue(WakeOutbox.expired(due.get(0), t0 + WakeOutbox.MAX_AGE_MILLIS + 1));
+
+        // a restart keeps the queue and tries everything at once
+        WakeOutbox reloaded = new WakeOutbox(file);
+        assertEquals(1, reloaded.size("g1"));
+        List<WakeOutbox.Item> again = reloaded.takeDue(t0 + 32_000, 5);
+        assertEquals(1, again.size());
+        assertEquals("{\"a\":1,\"isRetry\":true}", again.get(0).body);
+        assertEquals(List.of("m1"), again.get(0).messageIds);
+        reloaded.delivered(again.get(0));
+        assertEquals(0, new WakeOutbox(file).size());
+
+        assertEquals("{\"a\":1,\"isRetry\":true,\"delayedSeconds\":95}", WakeOutbox.lateBody("{\"a\":1,\"isRetry\":true}", 95));
+        assertFalse(outbox.add("g1", "x", "too big", "x".repeat(WakeOutbox.MAX_BODY_CHARS + 1), List.of(), List.of(), t0));
+    }
+
+    @Test
+    void aBusyServerDoesNotStarveTheOthers() {
+        WakeOutbox outbox = new WakeOutbox(null);
+        for (int i = 0; i < 8; i++) {
+            outbox.add("g1", "channel_message", "g1-" + i, "{}", List.of(), List.of(), 0);
+        }
+        outbox.add("g2", "channel_message", "g2-0", "{}", List.of(), List.of(), 0);
+        List<WakeOutbox.Item> due = outbox.takeDue(60_000, 5);
+        assertEquals(6, due.size()); // five for g1, one for g2
+        assertEquals(1, due.stream().filter(i -> i.guildId.equals("g2")).count());
+    }
+
+    @Test
+    void retriableFailuresAreOutagesNotRejections() {
+        assertTrue(DmInboxService.retriable(500));
+        assertTrue(DmInboxService.retriable(503));
+        assertTrue(DmInboxService.retriable(429));
+        assertTrue(DmInboxService.retriable(408));
+        assertFalse(DmInboxService.retriable(400));
+        assertFalse(DmInboxService.retriable(401));
+        assertFalse(DmInboxService.retriable(404));
+    }
+
+    // ---- no-action tracking ----
+
+    @Test
+    void aWakeCountsAsActedOnlyIfTheBotActsThereAfterwards() {
+        WakeOutcomes outcomes = new WakeOutcomes();
+        long t0 = 10_000_000;
+        outcomes.noteBotAction("chan-a", t0 - 1000);       // before the wake: does not count
+        outcomes.noteWake("g1", "amzn-leads", "chan-a", t0);
+        outcomes.noteWake("g1", "shift-swap", "chan-b", t0);
+        outcomes.noteWake("g1", "DM", "dm-1", t0);
+        outcomes.noteBotAction("chan-b", t0 + 60_000);     // replied a minute later
+        outcomes.noteBotAction("dm-2", t0 + 60_000);       // acted in a different DM
+        assertTrue(outcomes.settle(t0 + WakeOutcomes.WINDOW_MILLIS - 1).isEmpty()); // not judged before ten minutes
+        List<WakeOutcomes.Result> results = outcomes.settle(t0 + WakeOutcomes.WINDOW_MILLIS);
+        assertEquals(3, results.size());
+        assertFalse(results.get(0).acted());
+        assertTrue(results.get(1).acted());
+        assertFalse(results.get(2).acted());
+        assertTrue(outcomes.settle(t0 + 2 * WakeOutcomes.WINDOW_MILLIS).isEmpty()); // each wake is judged once
+    }
+}

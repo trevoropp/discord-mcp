@@ -291,9 +291,19 @@ public class ChannelArchiveService extends ListenerAdapter {
         return out;
     }
 
+    /** Completes once the catch-up after a restart is done, with the messages that were posted while the bot was down. */
+    private final java.util.concurrent.CompletableFuture<List<Message>> startupGap = new java.util.concurrent.CompletableFuture<>();
+    private static final int MAX_GAP_MESSAGES = 500;
+
+    /** The messages posted while the bot was down, oldest first per channel, once the catch-up has run. */
+    public java.util.concurrent.CompletableFuture<List<Message>> startupGap() {
+        return startupGap;
+    }
+
     /** After a restart: fetch whatever was posted while the bot was down, for channels already on record. */
     private void syncRecent() {
         int added = 0;
+        List<Message> missed = new ArrayList<>();
         try {
             for (Guild guild : jda.getGuilds()) {
                 for (GuildMessageChannel channel : readableChannels(guild)) {
@@ -311,9 +321,14 @@ public class ChannelArchiveService extends ListenerAdapter {
                         if (got.isEmpty()) {
                             break;
                         }
-                        for (Message m : got) {
+                        List<Message> oldestFirst = new ArrayList<>(got);
+                        oldestFirst.sort((x, y) -> Long.compareUnsigned(x.getIdLong(), y.getIdLong()));
+                        for (Message m : oldestFirst) {
                             if (store(m, false)) {
                                 added++;
+                                if (missed.size() < MAX_GAP_MESSAGES) {
+                                    missed.add(m);
+                                }
                             }
                             cursor = Math.max(cursor, m.getIdLong());
                         }
@@ -328,6 +343,8 @@ public class ChannelArchiveService extends ListenerAdapter {
             }
         } catch (Exception ex) {
             System.err.println("Channel archive: catch-up after restart stopped early: " + ex.getMessage());
+        } finally {
+            startupGap.complete(missed);
         }
     }
 

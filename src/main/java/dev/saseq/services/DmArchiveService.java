@@ -345,6 +345,46 @@ public class DmArchiveService extends ListenerAdapter {
         return out;
     }
 
+    /**
+     * After a restart: looks in the DM conversations that were active lately for messages the
+     * archive does not have yet (sent while the bot was down), records them, and returns the ones
+     * people sent, oldest first. Discord does not replay DMs that arrive while a bot is offline,
+     * so without this they would sit unseen until someone opened that conversation.
+     */
+    public List<Message> syncRecentDms(int maxPeople, OffsetDateTime activeSince) {
+        List<String> people = new ArrayList<>();
+        for (Rec r : records.descendingMap().values()) {
+            if (r.at().isBefore(activeSince) || people.size() >= maxPeople) {
+                break;
+            }
+            if (!people.contains(r.userId())) {
+                people.add(r.userId());
+            }
+        }
+        List<Message> found = new ArrayList<>();
+        long selfId = jda.getSelfUser().getIdLong();
+        for (String id : people) {
+            try {
+                User user = jda.retrieveUserById(id).complete();
+                PrivateChannel pc = user.openPrivateChannel().complete();
+                List<Message> latest = pc.getHistory().retrievePast(10).complete();
+                for (Message m : latest) {
+                    boolean fromBot = m.getAuthor().getIdLong() == selfId;
+                    if (m.getAuthor().isBot() && !fromBot) {
+                        continue;
+                    }
+                    if (store(m, user, fromBot, false, false) && !fromBot) {
+                        found.add(m);
+                    }
+                }
+            } catch (Exception ex) {
+                // closed DMs or a deleted account: nothing to catch up for this person
+            }
+        }
+        found.sort((x, y) -> Long.compareUnsigned(x.getIdLong(), y.getIdLong()));
+        return found;
+    }
+
     /** {DMs received, DMs sent} since the given time; with a guild, only conversations with its members. */
     public int[] counts(OffsetDateTime since, Guild guild) {
         int in = 0;

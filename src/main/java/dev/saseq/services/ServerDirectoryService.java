@@ -173,16 +173,16 @@ public class ServerDirectoryService extends ListenerAdapter {
         return out.toString();
     }
 
-    @Tool(name = "set_channel_watch", description = "Add, change or remove watched channels. In a watched channel every human message reaches that server's agent with no @mention needed (threads follow their parent channel). mode=fast pushes each sender's messages after a short hold, for channels where a reply is time-sensitive (attendance, shift swaps, delivery issues). mode=batched waits until the channel has been quiet for about 2 minutes (5 minutes at most) and pushes the whole exchange as one event. mode=slow is for channels that are mostly people talking to each other: it waits for 10 quiet minutes (30 at most), but a message that looks addressed to the bot (a question, a request, the bot's name) goes out at once together with what was held. mode=off stops watching. The setting is saved and survives restarts. @mentions, replies to the bot and urgent keywords always push at once from any channel, watched or not. Use list_servers to see current settings and get_push_stats to see what each channel costs.")
+    @Tool(name = "set_channel_watch", description = "Add, change or remove watched channels. In a watched channel every human message reaches that server's agent with no @mention needed (threads follow their parent channel). mode=fast pushes each sender's messages after a short hold, for channels where a reply is time-sensitive (attendance, shift swaps, delivery issues). mode=batched waits until the channel has been quiet for about 2 minutes (5 minutes at most) and pushes the whole exchange as one event. mode=slow is for channels that are mostly people talking to each other: it waits for 10 quiet minutes (30 at most), but a message that looks addressed to the bot (a question, a request, the bot's name) goes out at once together with what was held. mode=digest sends no wakes of its own: the channel's messages are collected and delivered with the server's digest at set times (set_wake_options sets them), except a message that looks addressed to the bot, which goes out at once. mode=off stops watching. The setting is saved and survives restarts. @mentions, replies to the bot and urgent keywords always push at once from any channel, watched or not. Use list_servers to see current settings and get_push_stats to see what each channel costs.")
     public String setChannelWatch(@ToolParam(description = "Comma-separated channel IDs") String channelIds,
-                                  @ToolParam(description = "fast, batched, slow or off") String mode) {
+                                  @ToolParam(description = "fast, batched, slow, digest or off") String mode) {
         if (channelIds == null || channelIds.isBlank()) {
             throw new IllegalArgumentException("channelIds cannot be empty");
         }
         String m = mode == null ? "" : mode.trim().toLowerCase();
         if (!m.equals(DmInboxService.MODE_FAST) && !m.equals(DmInboxService.MODE_BATCHED)
-                && !m.equals(DmInboxService.MODE_SLOW) && !m.equals("off")) {
-            throw new IllegalArgumentException("mode must be fast, batched, slow or off");
+                && !m.equals(DmInboxService.MODE_SLOW) && !m.equals(DmInboxService.MODE_DIGEST) && !m.equals("off")) {
+            throw new IllegalArgumentException("mode must be fast, batched, slow, digest or off");
         }
         List<String> ids = new ArrayList<>();
         List<String> lines = new ArrayList<>();
