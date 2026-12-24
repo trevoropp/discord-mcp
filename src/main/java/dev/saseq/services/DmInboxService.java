@@ -1373,30 +1373,48 @@ public class DmInboxService extends ListenerAdapter implements DisposableBean {
                 history = channel == null ? null : channel.getHistoryBefore(first.messageId(), wanted);
             }
         }
-        java.util.function.BiConsumer<String, Boolean> send = (ctx, complete) -> sendWebhook(new Delivery(batch.route,
-                buildBody(batch, entries, ctx, complete, heldJson, false, seq),
-                buildBody(batch, entries, ctx, complete, heldJson, true, seq), label,
-                inboxIds(batch, entries), messageIds(entries), batch.type, batch.guildId, placeId, channelLabel), 1);
+        java.util.function.BiConsumer<String, Boolean> send = (ctx, complete) -> {
+            try {
+                sendWebhook(new Delivery(batch.route,
+                        buildBody(batch, entries, ctx, complete, heldJson, false, seq),
+                        buildBody(batch, entries, ctx, complete, heldJson, true, seq), label,
+                        inboxIds(batch, entries), messageIds(entries), batch.type, batch.guildId, placeId, channelLabel), 1);
+            } catch (Exception ex) {
+                // Runs inside a Discord callback, which would otherwise swallow this and lose the wake unlogged.
+                System.err.println("Message webhook: could not build or send " + label + ": " + ex);
+                noteDeliveryFailure(batch.type, messageIds(entries));
+            }
+        };
         if (history == null) {
             send.accept("[]", false);
             return;
         }
         history.queue(
                 h -> {
-                    List<Message> earlier = new ArrayList<>(h.getRetrievedHistory());
-                    earlier.sort((x, y) -> x.getTimeCreated().compareTo(y.getTimeCreated()));
-                    boolean reachedStart = earlier.size() < wanted;
-                    boolean[] fromBot = new boolean[earlier.size()];
-                    int[] lengths = new int[earlier.size()];
-                    long self = jda.getSelfUser().getIdLong();
-                    for (int i = 0; i < earlier.size(); i++) {
-                        fromBot[i] = earlier.get(i).getAuthor().getIdLong() == self;
-                        lengths[i] = Math.min(CONTEXT_TEXT_LIMIT, earlier.get(i).getContentDisplay().length()) + 40;
+                    String ctx = "[]";
+                    boolean complete = false;
+                    try {
+                        List<Message> earlier = new ArrayList<>(h.getRetrievedHistory());
+                        earlier.sort((x, y) -> x.getTimeCreated().compareTo(y.getTimeCreated()));
+                        boolean reachedStart = earlier.size() < wanted;
+                        boolean[] fromBot = new boolean[earlier.size()];
+                        int[] lengths = new int[earlier.size()];
+                        long self = jda.getSelfUser().getIdLong();
+                        for (int i = 0; i < earlier.size(); i++) {
+                            fromBot[i] = earlier.get(i).getAuthor().getIdLong() == self;
+                            lengths[i] = Math.min(CONTEXT_TEXT_LIMIT, earlier.get(i).getContentDisplay().length()) + 40;
+                        }
+                        int[] window = WakeLabels.contextWindow(fromBot, lengths, MIN_CONTEXT_MESSAGES,
+                                settings.of(batch.guildId).contextChars);
+                        ctx = recentMessagesJson(earlier.subList(window[0], earlier.size()));
+                        complete = window[1] == 1 || (reachedStart && window[0] == 0);
+                    } catch (Exception ex) {
+                        // A wake without context is far better than no wake.
+                        System.err.println("Message webhook: could not prepare context for " + label + ": " + ex + "; sending without it");
+                        ctx = "[]";
+                        complete = false;
                     }
-                    int[] window = WakeLabels.contextWindow(fromBot, lengths, MIN_CONTEXT_MESSAGES,
-                            settings.of(batch.guildId).contextChars);
-                    boolean complete = window[1] == 1 || (reachedStart && window[0] == 0);
-                    send.accept(recentMessagesJson(earlier.subList(window[0], earlier.size())), complete);
+                    send.accept(ctx, complete);
                 },
                 err -> {
                     System.err.println("Message webhook: could not fetch context for " + label + ": " + err.getMessage() + "; sending without it");
